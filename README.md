@@ -1,17 +1,21 @@
 # SpeseSmart
 
-App per le spese giornaliere, installabile su Android da Chrome (PWA). Non serve un server: i dati restano sul telefono.
+App Android per le spese giornaliere, i conti correnti e le carte di credito. I dati restano sul telefono.
+
+## Installazione con Obtainium
+1. In Obtainium tocca **Aggiungi app** e incolla `https://github.com/llabriola-lab/spesesmart`.
+2. Installa. Ogni nuova versione pubblicata nelle Release arriva come aggiornamento.
 
 ## Cosa fa
-- **Oggi**: totale del mese, barra del budget, inserimento rapido con un tocco, spese del giorno.
-- **Mese**: calendario con il totale di ogni giorno e una vista *Foglio* uguale all'Excel (giorni in riga, categorie in colonna, totali).
-- **Anno**: elenco dettagliato di tutte le spese con ricerca e filtri, e riepilogo mesi × categorie.
-- **Grafici**: torta per categoria (mese o anno), andamento mensile con confronto sull'anno prima, numeri del periodo.
-- **Conti**: saldi dei conti con stima automatica, carte di credito con spese del mese e data di addebito sul conto.
-- **Impostazioni**: categorie, conti, carte e spese ricorrenti modificabili; backup JSON, import, export Excel.
+- **Oggi**: totale del mese, budget, inserimento rapido con un tocco, spese del giorno.
+- **Mese**: calendario con il totale di ogni giorno e vista *Foglio* come l'Excel (giorni × categorie, totali).
+- **Anno**: elenco dettagliato con ricerca e filtri, riepilogo mesi × categorie.
+- **Grafici**: torta per categoria, andamento mensile con confronto sull'anno prima.
+- **Conti**: saldi stimati dei conti, carte di credito con addebito il mese dopo.
+- **Impostazioni**: categorie, conti, carte, spese ricorrenti; backup, import ed export Excel.
 
-## Installazione
-Apri il sito da Chrome sul telefono → menu ⋮ → **Installa app** (oppure *Aggiungi a schermata Home*).
-
-## Dati
-Nel repository c'è solo il codice. Le spese stanno nel browser del telefono: fai un backup ogni tanto (Impostazioni → Backup) e salvalo su Drive.
+## Sviluppo
+- Il codice dell'app è in `index.html`, `app.js`, `styles.css` (funziona anche nel browser).
+- `npm run build` prepara `www/`, `npx cap sync android` lo copia nel progetto Android.
+- Ogni push su `main` costruisce l'APK firmato con GitHub Actions e lo pubblica come Release.
+- La chiave di firma sta nei secret `KEYSTORE_BASE64` e `KEYSTORE_PASSWORD`.

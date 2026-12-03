@@ -1,0 +1,16 @@
+{
+  "appId": "it.llabriola.spesesmart",
+  "appName": "SpeseSmart",
+  "webDir": "www",
+  "backgroundColor": "#0d1211",
+  "android": {
+    "webContentsDebuggingEnabled": false
+  },
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "native",
+      "initialViewportFitValueHint": "cover",
+      "style": "DEFAULT"
+    }
+  }
+}

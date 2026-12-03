@@ -1,6 +1,9 @@
 'use strict';
 (() => {
   const KEY = 'spesesmart.v1';
+  const CAP = window.capacitorExports?.Capacitor;
+  const NATIVE = !!CAP?.isNativePlatform?.();
+  const Fs = window.capacitorFilesystem, Shr = window.capacitorShare?.Share, AppP = window.capacitorApp?.App;
   const VERSION = '1.0.0';
   const MESI = ['Gennaio', 'Febbraio', 'Marzo', 'Aprile', 'Maggio', 'Giugno', 'Luglio', 'Agosto', 'Settembre', 'Ottobre', 'Novembre', 'Dicembre'];
   const MESI_B = ['Gen', 'Feb', 'Mar', 'Apr', 'Mag', 'Giu', 'Lug', 'Ago', 'Set', 'Ott', 'Nov', 'Dic'];
@@ -816,7 +819,21 @@
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
     document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   }
+  const blobToBase64 = blob => new Promise((res, rej) => {
+    const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = rej; r.readAsDataURL(blob);
+  });
   async function shareOrDownload(blob, name, title) {
+    if (NATIVE && Fs && Shr) {
+      try {
+        const data = await blobToBase64(blob);
+        const w = await Fs.Filesystem.writeFile({ path: name, data, directory: Fs.Directory.Cache });
+        await Shr.share({ title, files: [w.uri], dialogTitle: title });
+        return true;
+      } catch (e) {
+        if (/cancel/i.test(e?.message || '')) return false;
+        toast('Condivisione non riuscita: ' + (e?.message || e)); return false;
+      }
+    }
     const file = new File([blob], name, { type: blob.type });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       try { await navigator.share({ files: [file], title }); return true; }
@@ -1018,7 +1035,15 @@
     if (document.visibilityState === 'visible') { const a2 = runRecurring(); if (a2.length) { UI.notice = a2.map(e => `${esc(e.desc)} ${eur(e.amount)}`).join(' · '); } if (sheet.hidden) render(); }
   });
   if (navigator.storage?.persist) navigator.storage.persist().then(p => { UI.persisted = p; }).catch(() => {});
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  if (NATIVE && AppP) {
+    AppP.addListener('backButton', () => {
+      if (!sheet.hidden) { if (sheetCtx?.kind === 'form') back(); else closeSheet(); return; }
+      if (!$('#toast').hidden) $('#toast').hidden = true;
+      if (UI.tab !== 'home') { UI.tab = 'home'; render(); window.scrollTo(0, 0); return; }
+      AppP.minimizeApp ? AppP.minimizeApp() : AppP.exitApp();
+    });
+  }
+  if (!NATIVE && 'serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('sw.js').then(reg => {
       reg.addEventListener('updatefound', () => {
         const nw = reg.installing;
