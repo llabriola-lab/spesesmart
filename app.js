@@ -214,7 +214,12 @@
   }
 
   // ---------- cards & accounts ----------
-  function statementComputed(card, ym) { return sum(S.expenses.filter(e => e.pay === card.id && e.date.startsWith(ym))); }
+  // purchases of month ym paid with the card; an opening balance for ym replaces what was spent before it was entered
+  function statementComputed(card, ym) {
+    const op = card.openings?.[ym];
+    const list = S.expenses.filter(e => e.pay === card.id && e.date.startsWith(ym) && (!op || (e.ts || 0) > op.ts));
+    return round2(sum(list) + (op ? Number(op.amount) || 0 : 0));
+  }
   function statementAmount(card, ym) {
     const st = card.statements?.[ym];
     return st && isFinite(st.real) && st.real !== null ? round2(st.real) : statementComputed(card, ym);
@@ -688,7 +693,8 @@
           <div class="progress" style="background:rgba(255,255,255,.45)"><div style="width:${Number(card.plan.debt) ? pi.paid / Number(card.plan.debt) * 100 : 0}%;background:#0a7d1f"></div></div>
           <div class="ln" style="margin-top:4px"><span>${pi.remaining > 0 ? `${pi.n} ${pi.n === 1 ? 'rata' : 'rate'} · prossima a ${ymLabel(pi.next)}` : 'Debito estinto 🎉'}</span><b>${pi.remaining > 0 ? `a zero a ${ymLabel(pi.last)}` : ''}</b></div>
           ${pi.active ? '' : '<div class="tiny">Rateizzazione in pausa</div>'}</div>` : ''}
-        <div class="btn-row"><button class="btn" data-action="card-detail" data-id="${card.id}">Dettaglio ed estratti</button><button class="btn" data-action="add-card" data-id="${card.id}">+ Spesa con carta</button></div></div>`;
+        ${Object.entries(card.openings || {}).filter(([ym, o]) => o.amount && debitDate(card, ym) > t).map(([ym, o]) => `<div class="ln tiny"><span>Incluso saldo di partenza del ${fmtDate(o.date)}</span><b>${eur(Number(o.amount))}</b></div>`).join('')}
+        <div class="btn-row"><button class="btn" data-action="card-detail" data-id="${card.id}">Dettaglio ed estratti</button><button class="btn" data-action="add-card" data-id="${card.id}">+ Spesa con carta</button><button class="btn" data-action="card-opening" data-id="${card.id}">Saldo ad oggi</button></div></div>`;
     }
     html += `<div class="tiny muted" style="margin:4px 4px 12px">Le spese con carta contano nel giorno dell'acquisto, nella loro categoria. L'addebito del mese dopo scala solo il saldo del conto e non viene contato di nuovo come spesa.</div>`;
     return html;
@@ -920,6 +926,20 @@
     if (last) $('#b-amount').placeholder = num2(Math.abs(last.amount));
     setTimeout(() => $('#b-amount')?.focus(), 60);
   }
+  function cardOpening(id) {
+    const card = S.cards.find(c => c.id === id); const t = todayStr();
+    const y = +t.slice(0, 4), m = +t.slice(5, 7);
+    // statements still to be debited: previous month (if its debit date has not passed) and current month
+    const opts = [ymKey(...addMonth(y, m, -1)), ymKey(y, m)].filter(ym => debitDate(card, ym) > t);
+    const def = opts[0];
+    const cur = card.openings?.[def];
+    openSheet(`<div class="sheet-h"><h2>Saldo ${esc(card.name)} ad oggi</h2><button class="icon-btn" data-action="close" aria-label="Chiudi">✕</button></div>
+      <div class="small muted" style="margin-bottom:10px">Scrivi quanto hai già speso con la carta e non è ancora stato addebitato (lo vedi nell'app Amex). Le spese che registri da adesso con questa carta si sommano, e il totale passa sul conto in un'unica soluzione nel giorno di addebito. Il saldo di partenza non viene contato tra le spese.</div>
+      <input class="amount-inp" id="o-amount" inputmode="decimal" placeholder="0,00 €" value="${cur ? num2(Number(cur.amount)) : ''}" aria-label="Saldo carta">
+      <label class="fld"><span>Verrà addebitato il</span><select class="inp" id="o-ym">${opts.map(ym => `<option value="${ym}">${fmtDate(debitDate(card, ym))} su ${esc(S.accounts.find(a => a.id === card.account)?.name || '—')}</option>`).join('')}</select></label>
+      <div class="sheet-actions">${Object.keys(card.openings || {}).length ? '<button class="btn danger" data-action="o-clear" data-id="' + card.id + '">Azzera</button>' : ''}<button class="btn primary" data-action="o-save" data-id="${card.id}">Salva</button></div>`, { kind: 'opening' });
+    setTimeout(() => $('#o-amount')?.focus(), 60);
+  }
   function cardDetail(id) {
     const card = S.cards.find(c => c.id === id); const t = todayStr();
     const y = +t.slice(0, 4), m = +t.slice(5, 7);
@@ -1133,6 +1153,19 @@
         acc.balances.push({ date: d, amount: v, ts }); save(); closeSheet(); render(); toast('Saldo aggiornato'); break;
       }
       case 'card-detail': cardDetail(id); break;
+      case 'card-opening': cardOpening(id); break;
+      case 'o-save': {
+        const card = S.cards.find(c => c.id === id); const v = parseAmount($('#o-amount').value); const ym = $('#o-ym').value;
+        if (!isFinite(v) || v < 0) { toast('Inserisci il saldo della carta'); break; }
+        card.openings = card.openings || {};
+        card.openings[ym] = { amount: v, date: todayStr(), ts: Date.now() };
+        save(); closeSheet(); render(); toast('Saldo carta salvato'); break;
+      }
+      case 'o-clear': {
+        const card = S.cards.find(c => c.id === id);
+        if (confirm('Togliere il saldo di partenza della carta?')) { card.openings = {}; save(); closeSheet(); render(); }
+        break;
+      }
       case 'st-real': {
         const card = S.cards.find(c => c.id === id); const ym = el.dataset.ym;
         const cur = card.statements[ym]?.real;
