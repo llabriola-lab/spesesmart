@@ -390,7 +390,7 @@
     if (S.cards.length) {
       html += `<div class="card"><h2>Carte di credito</h2><ul class="list">${S.cards.map(c => {
         const st = cardStatus(c);
-        return `<li class="item" data-action="tab" data-tab="conti"><div class="ico">💳</div><div class="grow"><div class="t">${esc(c.name)}</div>
+        return `<li class="item" data-action="tab" data-tab="conti"><div class="ico">${cardIcon(c, 24)}</div><div class="grow"><div class="t">${esc(c.name)}</div>
           <div class="s">${MESI[+st.cur.slice(5) - 1]}: addebito il ${fmtDate(st.curDebit)}</div></div><div class="a">${eur(st.curAmount)}</div></li>`;
       }).join('')}</ul></div>`;
     }
@@ -650,6 +650,8 @@
   }
 
   // ---------- CONTI ----------
+  const CARD_HEX = { oro: '#b8902f', blu: '#2f6fc0', platino: '#8c969b', verde: '#2f8a5a', nero: '#2a2a2a', rosso: '#c03a33', alt: '#7d8985' };
+  const cardIcon = (card, size = 30) => `<svg class="card-ico" viewBox="0 0 32 22" width="${size}" height="${Math.round(size * 22 / 32)}" aria-hidden="true"><rect x="1" y="1" width="30" height="20" rx="3.5" fill="${CARD_HEX[cardClass(card)]}" stroke="rgba(0,0,0,.25)"/><rect x="1" y="5.5" width="30" height="3.5" fill="rgba(0,0,0,.35)"/><rect x="5" y="12" width="6" height="4.5" rx="1" fill="#f3d77a"/><rect x="19" y="14" width="8" height="1.6" rx=".8" fill="rgba(255,255,255,.7)"/></svg>`;
   const CARD_COLORS = { oro: 'Oro', blu: 'Blu', platino: 'Platino', verde: 'Verde', nero: 'Nero', rosso: 'Rosso', alt: 'Grigio' };
   function cardClass(card) {
     if (card.color && CARD_COLORS[card.color]) return card.color;
@@ -710,7 +712,7 @@
       const limit = Number(card.limit) || 0;
       const avail = limit ? round2(limit - st.pending - (pi?.remaining || 0)) : null;
       const ymLabel = ym => `${MESI[+ym.slice(5) - 1].toLowerCase()} ${ym.slice(0, 4)}`;
-      html += `<div class="amex ${cardClass(card)}"><div class="nm"><span>${esc(card.name)}</span><span>💳</span></div>
+      html += `<div class="amex ${cardClass(card)}"><div class="nm"><span>${esc(card.name)}</span>${cardIcon(card)}</div>
         <div class="small">Spese di ${MESI[+st.cur.slice(5) - 1].toLowerCase()} (in corso)</div><div class="big">${eur(st.curAmount)}</div>
         <div class="ln"><span>Addebito su ${esc(acc?.name || '—')}</span><b>${fmtDate(st.curDebit)}</b></div>
         <div class="ln"><span>${MESI[+st.prev.slice(5) - 1]}: ${eur(st.prevAmount)}</span><b>${st.prevDone ? 'addebitato il ' : 'in arrivo il '}${fmtDate(st.prevDebit)}</b></div>
@@ -816,7 +818,7 @@
         <button class="btn" style="margin-top:8px" data-action="acc-edit" data-id="">+ Nuovo conto</button></div>
       <div class="card"><h2>Fondi pensione</h2><ul class="set-list">${S.funds.map(f => `<li data-action="fund-edit" data-id="${f.id}">${moveBtns('funds', f.id)}<span>🏛️</span><span class="grow">${esc(f.name)}</span><span class="chev">›</span></li>`).join('') || '<li class="muted">Nessuno</li>'}</ul>
         <button class="btn" style="margin-top:8px" data-action="fund-edit" data-id="">+ Nuovo fondo pensione</button></div>
-      <div class="card"><h2>Carte di credito</h2><ul class="set-list">${S.cards.map(c => `<li data-action="card-edit" data-id="${c.id}">${moveBtns('cards', c.id)}<span>💳</span><span class="grow">${esc(c.name)}<div class="tiny muted">Addebito il ${c.debitDay} del mese dopo su ${esc(S.accounts.find(a => a.id === c.account)?.name || '—')}${Number(c.limit) ? ` · plafond ${eur(Number(c.limit))}` : ''}${c.plan?.debt ? ` · rateizzazione ${eur(Number(c.plan.rata))}/mese` : ''}</div></span><span class="chev">›</span></li>`).join('')}</ul>
+      <div class="card"><h2>Carte di credito</h2><ul class="set-list">${S.cards.map(c => `<li data-action="card-edit" data-id="${c.id}">${moveBtns('cards', c.id)}<span>${cardIcon(c, 22)}</span><span class="grow">${esc(c.name)}<div class="tiny muted">Addebito il ${c.debitDay} del mese dopo su ${esc(S.accounts.find(a => a.id === c.account)?.name || '—')}${Number(c.limit) ? ` · plafond ${eur(Number(c.limit))}` : ''}${c.plan?.debt ? ` · rateizzazione ${eur(Number(c.plan.rata))}/mese` : ''}</div></span><span class="chev">›</span></li>`).join('')}</ul>
         <button class="btn" style="margin-top:8px" data-action="card-edit" data-id="">+ Nuova carta</button></div>
       <div class="card"><h2>Spese ricorrenti</h2><div class="tiny muted" style="margin-bottom:6px">Quelle a giorno fisso si aggiungono da sole; quelle a data variabile le confermi tu da Oggi.</div><ul class="set-list">${S.recurring.map(r => `<li data-action="rec-edit" data-id="${r.id}" class="${r.active ? '' : 'dim'}"><span>${esc(catIcon(r.cat))}</span><span class="grow">${esc(r.desc)}<div class="tiny muted">${eur(Number(r.amount))} · ${r.freq === 'annuale' ? `ogni anno a ${MESI[(Number(r.month) || 1) - 1].toLowerCase()}` : 'ogni mese'}, ${r.variable ? 'giorno variabile' : `giorno ${r.day}`} · ${esc(payName(r.pay))}${r.active ? '' : ' · disattivata'}</div></span><span class="chev">›</span></li>`).join('') || '<li class="muted">Nessuna</li>'}</ul>
         <button class="btn" style="margin-top:8px" data-action="rec-edit" data-id="">+ Nuova ricorrente</button></div>
