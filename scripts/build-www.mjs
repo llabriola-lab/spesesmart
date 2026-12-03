@@ -9,11 +9,14 @@ for (const d of ['icons', 'vendor']) cpSync(d, `${OUT}/${d}`, { recursive: true 
 
 const libs = {
   'capacitor.js': 'node_modules/@capacitor/core/dist/capacitor.js',
+  'synapse.js': 'node_modules/@capacitor/synapse/dist/synapse.js',
   'app.js': 'node_modules/@capacitor/app/dist/plugin.js',
   'filesystem.js': 'node_modules/@capacitor/filesystem/dist/plugin.js',
   'share.js': 'node_modules/@capacitor/share/dist/plugin.js',
 };
 for (const [name, src] of Object.entries(libs)) cpSync(src, `${OUT}/cap/${name}`);
+// il plugin Filesystem si aspetta la variabile globale "synapse"
+writeFileSync(`${OUT}/cap/synapse.js`, readFileSync(`${OUT}/cap/synapse.js`, 'utf8') + '\nwindow.synapse = window.outsystemsSynapse;\n');
 
 let html = readFileSync(`${OUT}/index.html`, 'utf8');
 const tags = Object.keys(libs).map(n => `<script src="cap/${n}"></script>`).join('\n');
