@@ -136,7 +136,7 @@
     const t = todayStr(); const ty = +t.slice(0, 4), tm = +t.slice(5, 7);
     const added = [];
     for (const r of S.recurring) {
-      if (!r.active || !r.start) continue;
+      if (!r.active || !r.start || r.variable) continue;
       let [y, m] = r.start.split('-').map(Number);
       let guard = 0;
       while ((y < ty || (y === ty && m <= tm)) && guard++ < 240) {
@@ -201,12 +201,28 @@
     }
     return out;
   }
+  function duePayments() {
+    const t = todayStr(); const y = +t.slice(0, 4), m = +t.slice(5, 7);
+    const out = [];
+    for (const r of S.recurring) {
+      if (!r.active || !r.variable || !r.start) continue;
+      for (const [yy, mm] of [addMonth(y, m, -1), [y, m]]) {
+        const ym = ymKey(yy, mm);
+        if (r.start > ym) continue;
+        if (r.freq === 'annuale' && Number(r.month || 1) !== mm) continue;
+        if (S.generated[`${r.id}|${ym}`]) continue;
+        out.push({ r, ym, late: ym < ymKey(y, m) });
+      }
+    }
+    return out;
+  }
   function pendingRecurring(y, m, afterDay) {
     const out = [];
     for (const r of S.recurring) {
       if (!r.active || !r.start || r.start > ymKey(y, m)) continue;
       if (r.freq === 'annuale' && Number(r.month || 1) !== m) continue;
       if (S.generated[`${r.id}|${ymKey(y, m)}`]) continue;
+      if (r.variable) { out.push({ ...r, date: `${ymKey(y, m)}-${pad(daysIn(y, m))}`, byEnd: true }); continue; }
       const day = Math.min(Number(r.day) || 1, daysIn(y, m));
       if (day > afterDay) out.push({ ...r, date: `${ymKey(y, m)}-${pad(day)}` });
     }
@@ -246,7 +262,7 @@
     const last = lastBalance(acc);
     const r = { last, after: 0, debitsPast: 0, pendingCards: [], pendingRec: [], stimato: null, fineMese: null };
     if (!last) return r;
-    r.after = sum(S.expenses.filter(e => e.pay === acc.id && isSpesa(e) && (e.rec ? e.date > last.date : (e.ts || 0) > last.ts)));
+    r.after = sum(S.expenses.filter(e => e.pay === acc.id && isSpesa(e) && (e.rec && !e.manual ? e.date > last.date : (e.ts || 0) > last.ts)));
     const endMonth = `${ymKey(y, m)}-${pad(daysIn(y, m))}`;
     for (const card of S.cards.filter(c => c.account === acc.id)) {
       for (let k = -3; k <= 0; k++) {
@@ -360,6 +376,13 @@
       html += `<div class="card"><h2>Inserimento rapido</h2><div class="quick">
         ${sc.map((s, i) => `<button data-action="quick" data-i="${i}"><span class="q1">${esc(catIcon(s.cat))} ${esc(s.desc)}</span><span class="q2">${num2(s.amount)}</span></button>`).join('')}
       </div><div class="tiny muted" style="margin-top:8px">Un tocco aggiunge la spesa a oggi. Si aggiornano da sole con le spese più frequenti.</div></div>`;
+    }
+    const due = duePayments();
+    if (due.length) {
+      html += `<div class="card"><h2>Da pagare</h2><ul class="list">${due.map(x => `<li class="item"><div class="ico">${esc(catIcon(x.r.cat))}</div>
+        <div class="grow"><div class="t">${esc(x.r.desc)}</div><div class="s">${x.late ? `${MESI[+x.ym.slice(5) - 1]}: non ancora segnata` : `${MESI[+x.ym.slice(5) - 1]}, giorno variabile`} · ${esc(payName(x.r.pay))}</div></div>
+        <div class="a">${eur(Number(x.r.amount))}</div><button class="btn primary" style="padding:7px 10px" data-action="rec-pay" data-id="${x.r.id}" data-ym="${x.ym}">Pagata</button></li>`).join('')}</ul>
+        <div class="tiny muted" style="margin-top:6px">Tocca "Pagata" quando la paghi: puoi correggere data e importo.</div></div>`;
     }
     html += `<div class="card"><h2>${fmtDay(t)}</h2>${todayList.length ? `<ul class="list">${todayList.map(e => itemHtml(e)).join('')}</ul>` : '<div class="empty">Nessuna spesa oggi</div>'}</div>`;
     const recent = sortExp(S.expenses.filter(e => e.date < t && e.date >= ymd(new Date(Date.now() - 7 * 864e5)))).reverse().slice(0, 8);
@@ -664,7 +687,7 @@
           ${c.after ? `<div><span>Spese pagate col conto dopo</span><span class="num neg">−${eur(c.after)}</span></div>` : ''}
           ${c.debitsPast ? `<div><span>Addebiti carte già passati</span><span class="num neg">−${eur(c.debitsPast)}</span></div>` : ''}
           ${c.pendingCards.map(x => `<div><span>${esc(x.card)} il ${fmtDate(x.date)}</span><span class="num neg">−${eur(x.amount)}</span></div>`).join('')}
-          ${c.pendingRec.map(x => `<div><span>${esc(x.desc)} il ${fmtDate(x.date)}</span><span class="num neg">−${eur(Number(x.amount))}</span></div>`).join('')}
+          ${c.pendingRec.map(x => `<div><span>${esc(x.desc)} ${x.byEnd ? 'entro il' : 'il'} ${fmtDate(x.date)}</span><span class="num neg">−${eur(Number(x.amount))}</span></div>`).join('')}
           <div style="border-top:1px solid var(--line);margin-top:4px;padding-top:6px"><b>Previsto a fine mese</b><b class="num ${c.fineMese < 0 ? 'neg' : ''}">${eur(c.fineMese)}</b></div>
         </div></div>`;
     }
@@ -721,7 +744,7 @@
   // expense editor
   function openEditor(exp, preset = {}) {
     const isNew = !exp;
-    const d = exp ? { ...exp } : { id: uid(), date: preset.date || todayStr(), amount: '', cat: preset.cat || '', desc: '', pay: preset.pay || S.settings.defaultPay };
+    const d = exp ? { ...exp } : { id: uid(), date: preset.date || todayStr(), amount: preset.amount ?? '', cat: preset.cat || '', desc: preset.desc || '', pay: preset.pay || S.settings.defaultPay };
     const di = descIndex();
     const descs = [...di.values()].sort((a, b) => b.count - a.count);
     const cats = activeCats();
@@ -739,7 +762,7 @@
       <label class="fld" style="margin-top:14px"><span>Data</span><input class="inp" type="date" id="e-date" value="${d.date}"></label>
       ${d.rec ? '<div class="small muted">Spesa ricorrente generata in automatico: puoi modificarla o eliminarla solo per questo mese.</div>' : ''}
       <div class="sheet-actions">${isNew ? '' : '<button class="btn danger" data-action="e-del">Elimina</button>'}<button class="btn primary" data-action="e-save">Salva</button></div>`;
-    openSheet(html, { kind: 'editor', draft: d, isNew, di, catTouched: !!d.cat });
+    openSheet(html, { kind: 'editor', draft: d, isNew, di, catTouched: !!d.cat, payTouched: !!preset.pay, recId: preset.recId, recKey: preset.recKey });
     if (isNew) setTimeout(() => $('#e-amount')?.focus(), 60);
     $('#e-desc').addEventListener('change', ev => applyDesc(ev.target.value));
   }
@@ -761,8 +784,9 @@
     const desc = $('#e-desc').value.trim();
     if (ctx.isNew) {
       const e = { id: d.id, date, amount, cat: d.cat, desc, pay: d.pay, ts: Date.now() };
+      if (ctx.recKey) { e.rec = ctx.recId; e.manual = true; S.generated[ctx.recKey] = e.id; }
       S.expenses.push(e); save(); closeSheet(); render();
-      toast(`Aggiunta: ${desc || catName(d.cat)} ${eur(amount)}`, 'Annulla', () => { S.expenses = S.expenses.filter(x => x.id !== e.id); save(); render(); });
+      toast(`Aggiunta: ${desc || catName(d.cat)} ${eur(amount)}`, 'Annulla', () => { S.expenses = S.expenses.filter(x => x.id !== e.id); if (ctx.recKey) delete S.generated[ctx.recKey]; save(); render(); });
     } else {
       const e = S.expenses.find(x => x.id === d.id);
       if (e) Object.assign(e, { date, amount, cat: d.cat, desc, pay: d.pay });
@@ -794,7 +818,7 @@
         <button class="btn" style="margin-top:8px" data-action="fund-edit" data-id="">+ Nuovo fondo pensione</button></div>
       <div class="card"><h2>Carte di credito</h2><ul class="set-list">${S.cards.map(c => `<li data-action="card-edit" data-id="${c.id}">${moveBtns('cards', c.id)}<span>💳</span><span class="grow">${esc(c.name)}<div class="tiny muted">Addebito il ${c.debitDay} del mese dopo su ${esc(S.accounts.find(a => a.id === c.account)?.name || '—')}${Number(c.limit) ? ` · plafond ${eur(Number(c.limit))}` : ''}${c.plan?.debt ? ` · rateizzazione ${eur(Number(c.plan.rata))}/mese` : ''}</div></span><span class="chev">›</span></li>`).join('')}</ul>
         <button class="btn" style="margin-top:8px" data-action="card-edit" data-id="">+ Nuova carta</button></div>
-      <div class="card"><h2>Spese ricorrenti</h2><div class="tiny muted" style="margin-bottom:6px">Vengono aggiunte da sole nel giorno indicato.</div><ul class="set-list">${S.recurring.map(r => `<li data-action="rec-edit" data-id="${r.id}" class="${r.active ? '' : 'dim'}"><span>${esc(catIcon(r.cat))}</span><span class="grow">${esc(r.desc)}<div class="tiny muted">${eur(Number(r.amount))} · ${r.freq === 'annuale' ? `ogni anno a ${MESI[(Number(r.month) || 1) - 1].toLowerCase()}` : 'ogni mese'}, giorno ${r.day} · ${esc(payName(r.pay))}${r.active ? '' : ' · disattivata'}</div></span><span class="chev">›</span></li>`).join('') || '<li class="muted">Nessuna</li>'}</ul>
+      <div class="card"><h2>Spese ricorrenti</h2><div class="tiny muted" style="margin-bottom:6px">Quelle a giorno fisso si aggiungono da sole; quelle a data variabile le confermi tu da Oggi.</div><ul class="set-list">${S.recurring.map(r => `<li data-action="rec-edit" data-id="${r.id}" class="${r.active ? '' : 'dim'}"><span>${esc(catIcon(r.cat))}</span><span class="grow">${esc(r.desc)}<div class="tiny muted">${eur(Number(r.amount))} · ${r.freq === 'annuale' ? `ogni anno a ${MESI[(Number(r.month) || 1) - 1].toLowerCase()}` : 'ogni mese'}, ${r.variable ? 'giorno variabile' : `giorno ${r.day}`} · ${esc(payName(r.pay))}${r.active ? '' : ' · disattivata'}</div></span><span class="chev">›</span></li>`).join('') || '<li class="muted">Nessuna</li>'}</ul>
         <button class="btn" style="margin-top:8px" data-action="rec-edit" data-id="">+ Nuova ricorrente</button></div>
       <div class="card"><h2>Dati e backup</h2>
         <div class="small muted">${S.expenses.length} spese salvate su questo telefono · memoria persistente: ${persisted}${S.settings.lastBackup ? ` · ultimo backup ${fmtDate(ymd(new Date(S.settings.lastBackup)))}` : ''}</div>
@@ -904,7 +928,9 @@
       <label class="fld"><span>Categoria</span><select class="inp" id="r-cat">${S.categories.filter(c => !c.legacy).map(c => `<option value="${c.id}" ${r.cat === c.id ? 'selected' : ''}>${esc(c.icon + ' ' + c.name)}</option>`).join('')}</select></label>
       <label class="fld"><span>Frequenza</span><select class="inp" id="r-freq"><option value="mensile" ${r.freq === 'mensile' ? 'selected' : ''}>Ogni mese</option><option value="annuale" ${r.freq === 'annuale' ? 'selected' : ''}>Ogni anno</option></select></label>
       <label class="fld"><span>Mese (solo annuale)</span><select class="inp" id="r-month">${MESI.map((n, i) => `<option value="${i + 1}" ${Number(r.month) === i + 1 ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
-      <label class="fld"><span>Giorno del mese</span><input class="inp" id="r-day" type="number" min="1" max="31" value="${r.day}"></label>
+      <label class="check"><input type="checkbox" id="r-var" ${r.variable ? 'checked' : ''}> Data variabile: la segno io quando pago</label>
+      <div class="tiny muted" style="margin:-4px 0 10px">La trovi in Oggi sotto "Da pagare" e la confermi con data e importo veri. Nel saldo previsto conta entro fine mese.</div>
+      <label class="fld"><span>Giorno del mese (se fisso)</span><input class="inp" id="r-day" type="number" min="1" max="31" value="${r.day}"></label>
       <label class="fld"><span>Pagato con</span><select class="inp" id="r-pay">${payMethods().map(p => `<option value="${p.id}" ${r.pay === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
       <label class="fld"><span>A partire dal mese</span><input class="inp" id="r-start" type="month" value="${r.start}"></label>
       <label class="check"><input type="checkbox" id="r-active" ${r.active ? 'checked' : ''}> Attiva</label>`,
@@ -912,7 +938,7 @@
         const amount = parseAmount($('#r-amount').value); const desc = $('#r-desc').value.trim();
         if (!desc || !(amount > 0)) { toast('Servono descrizione e importo'); return false; }
         const start = $('#r-start').value || t.slice(0, 7);
-        const vals = { desc, amount, cat: $('#r-cat').value, freq: $('#r-freq').value, month: +$('#r-month').value, day: Math.max(1, Math.min(31, parseInt($('#r-day').value, 10) || 1)), pay: $('#r-pay').value, start, active: $('#r-active').checked };
+        const vals = { desc, amount, cat: $('#r-cat').value, freq: $('#r-freq').value, month: +$('#r-month').value, day: Math.max(1, Math.min(31, parseInt($('#r-day').value, 10) || 1)), variable: $('#r-var').checked, pay: $('#r-pay').value, start, active: $('#r-active').checked };
         if (id) Object.assign(r, vals); else S.recurring.push({ id: 'r-' + uid(), ...vals });
         const added = runRecurring();
         if (added.length) toast(`Aggiunte ${added.length} spese ricorrenti`);
@@ -1095,6 +1121,13 @@
       case 'add': openEditor(null, UI.tab === 'mese' && UI.day ? { date: `${ymKey(UI.y, UI.m)}-${pad(UI.day)}` } : {}); break;
       case 'add-day': openEditor(null, { date: el.dataset.date }); break;
       case 'add-card': openEditor(null, { pay: id }); break;
+      case 'rec-pay': {
+        const r = S.recurring.find(x => x.id === id); if (!r) break;
+        const ym = el.dataset.ym; const t = todayStr();
+        const date = t.startsWith(ym) ? t : `${ym}-${pad(daysIn(+ym.slice(0, 4), +ym.slice(5, 7)))}`;
+        openEditor(null, { date, amount: Number(r.amount), desc: r.desc, cat: r.cat, pay: r.pay, recId: r.id, recKey: `${r.id}|${ym}` });
+        break;
+      }
       case 'edit': { const e = S.expenses.find(x => x.id === id); if (e) openEditor(e); break; }
       case 'quick': {
         const s = shortcuts()[+el.dataset.i]; if (!s) break;
