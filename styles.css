@@ -310,6 +310,10 @@ label.fld > span { display: block; font-size: 13px; color: var(--text-2); margin
 .amex.oro { background: linear-gradient(135deg, #e9d79a, #c9a54b); }
 .amex.blu { background: linear-gradient(135deg, #a9cff3, #4f8fd1); }
 .amex.alt { background: linear-gradient(135deg, #d9dfdd, #a7b2ae); }
+.amex.platino { background: linear-gradient(135deg, #f1f3f4, #b9c0c4); }
+.amex.verde { background: linear-gradient(135deg, #a8e0c0, #3f9b6a); }
+.amex.nero { background: linear-gradient(135deg, #4a4a4a, #141414); color: #f2f2f2; }
+.amex.rosso { background: linear-gradient(135deg, #f3a6a0, #c9423a); }
 .amex .nm { font-weight: 700; display: flex; justify-content: space-between; }
 .amex .big { font-size: 24px; font-weight: 750; margin: 8px 0 2px; font-variant-numeric: tabular-nums; }
 .amex .ln { display: flex; justify-content: space-between; font-size: 13px; padding: 2px 0; }

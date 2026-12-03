@@ -627,7 +627,12 @@
   }
 
   // ---------- CONTI ----------
-  function cardClass(name) { const n = name.toLowerCase(); return n.includes('oro') || n.includes('gold') ? 'oro' : n.includes('blu') || n.includes('blue') ? 'blu' : 'alt'; }
+  const CARD_COLORS = { oro: 'Oro', blu: 'Blu', platino: 'Platino', verde: 'Verde', nero: 'Nero', rosso: 'Rosso', alt: 'Grigio' };
+  function cardClass(card) {
+    if (card.color && CARD_COLORS[card.color]) return card.color;
+    const n = card.name.toLowerCase();
+    return n.includes('oro') || n.includes('gold') ? 'oro' : n.includes('blu') || n.includes('blue') ? 'blu' : n.includes('platin') ? 'platino' : 'alt';
+  }
   function renderConti() {
     const t = todayStr();
     const calcs = S.accounts.map(a => ({ a, c: accountCalc(a) }));
@@ -682,7 +687,7 @@
       const limit = Number(card.limit) || 0;
       const avail = limit ? round2(limit - st.pending - (pi?.remaining || 0)) : null;
       const ymLabel = ym => `${MESI[+ym.slice(5) - 1].toLowerCase()} ${ym.slice(0, 4)}`;
-      html += `<div class="amex ${cardClass(card.name)}"><div class="nm"><span>${esc(card.name)}</span><span>💳</span></div>
+      html += `<div class="amex ${cardClass(card)}"><div class="nm"><span>${esc(card.name)}</span><span>💳</span></div>
         <div class="small">Spese di ${MESI[+st.cur.slice(5) - 1].toLowerCase()} (in corso)</div><div class="big">${eur(st.curAmount)}</div>
         <div class="ln"><span>Addebito su ${esc(acc?.name || '—')}</span><b>${fmtDate(st.curDebit)}</b></div>
         <div class="ln"><span>${MESI[+st.prev.slice(5) - 1]}: ${eur(st.prevAmount)}</span><b>${st.prevDone ? 'addebitato il ' : 'in arrivo il '}${fmtDate(st.prevDebit)}</b></div>
@@ -856,6 +861,7 @@
     const pi = id ? planInfo(c) : null;
     formSheet(id ? 'Carta' : 'Nuova carta', `
       <label class="fld"><span>Nome della carta</span><input class="inp" id="k-name" value="${esc(c.name)}"></label>
+      <label class="fld"><span>Colore della carta</span><select class="inp" id="k-color"><option value="">Automatico (dal nome)</option>${Object.entries(CARD_COLORS).map(([k, v]) => `<option value="${k}" ${c.color === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       <label class="fld"><span>Conto di addebito</span><select class="inp" id="k-acc">${S.accounts.map(a => `<option value="${a.id}" ${c.account === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
       <label class="fld"><span>Giorno di addebito (mese successivo)</span><input class="inp" id="k-day" type="number" min="1" max="31" value="${c.debitDay}"></label>
       <label class="fld"><span>Plafond (€, vuoto se non ti interessa)</span><input class="inp" id="k-limit" inputmode="decimal" value="${Number(c.limit) ? num2(Number(c.limit)) : ''}"></label>
@@ -882,7 +888,7 @@
           plan = same ? { ...c.plan, rata, cat: $('#k-cat').value, active: $('#k-active').checked }
             : { debt, rata, start, cat: $('#k-cat').value, active: $('#k-active').checked };
         }
-        const vals = { name: n, account: $('#k-acc').value, debitDay: day, limit: isFinite(limit) && limit > 0 ? limit : null, plan };
+        const vals = { name: n, color: $('#k-color').value || null, account: $('#k-acc').value, debitDay: day, limit: isFinite(limit) && limit > 0 ? limit : null, plan };
         if (id) Object.assign(c, vals); else S.cards.push({ id: 'k-' + uid(), statements: {}, ...vals });
         const added = runRecurring(); if (added.length) toast(`Registrate ${added.length} rate`);
         return true;
