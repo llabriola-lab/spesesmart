@@ -578,7 +578,7 @@
     const totStim = round2(withBal.reduce((s, x) => s + x.c.stimato, 0));
     const cardDebt = round2(S.cards.reduce((s, c) => s + cardStatus(c).pending, 0));
     let html = `<div class="card"><div class="muted small">Liquidità netta stimata</div><div class="hero num">${eur(round2(totStim - cardDebt))}</div>
-      <div class="acc-lines"><div><span>Saldi conti (stimati oggi)</span><b class="num">${eur(totStim)}</b></div><div><span>Carte da addebitare</span><b class="num neg">−${eur(cardDebt)}</b></div></div>
+      <div class="acc-lines"><div><span>Saldi conti (stimati oggi)</span><b class="num">${eur(totStim)}</b></div><div><span>Carte da addebitare</span><b class="num ${cardDebt ? 'neg' : ''}">${cardDebt ? '−' : ''}${eur(cardDebt)}</b></div></div>
       ${withBal.length < S.accounts.length ? '<div class="tiny muted" style="margin-top:6px">Inserisci il saldo di tutti i conti per un totale completo.</div>' : ''}</div>
       <h2 style="font-size:15px;margin:16px 4px 8px">Conti correnti</h2>`;
     for (const { a, c } of calcs) {
@@ -787,10 +787,11 @@
     openSheet(`<div class="sheet-h"><h2>Saldo ${esc(a.name)}</h2><button class="icon-btn" data-action="close" aria-label="Chiudi">✕</button></div>
       <div class="small muted" style="margin-bottom:10px">Scrivi il saldo che vedi adesso nell'app della banca. Da qui in poi l'app scala da sola le spese pagate con questo conto e gli addebiti delle carte.</div>
       <input class="amount-inp" id="b-amount" inputmode="decimal" placeholder="0,00 €" value="" aria-label="Saldo">
+      <label class="check" style="margin-top:-6px;margin-bottom:10px"><input type="checkbox" id="b-neg" ${last && last.amount < 0 ? 'checked' : ''}> Saldo negativo (conto in rosso)</label>
       <label class="fld"><span>Data del saldo</span><input class="inp" type="date" id="b-date" value="${todayStr()}"></label>
       ${a.balances.length ? `<div class="sec-t">Storico saldi</div><ul class="list">${a.balances.slice().sort((x, y) => y.ts - x.ts).slice(0, 12).map(b => `<li class="item"><div class="grow">${fmtDate(b.date)}</div><div class="a">${eur(b.amount)}</div></li>`).join('')}</ul>` : ''}
       <div class="sheet-actions"><button class="btn primary" data-action="b-save" data-id="${a.id}">Salva saldo</button></div>`, { kind: 'balance' });
-    if (last) $('#b-amount').placeholder = num2(last.amount);
+    if (last) $('#b-amount').placeholder = num2(Math.abs(last.amount));
     setTimeout(() => $('#b-amount')?.focus(), 60);
   }
   function cardDetail(id) {
@@ -985,8 +986,9 @@
       case 'f-del': if (confirm('Eliminare?')) { sheetCtx.onDelete(); save(); render(); back(); } break;
       case 'balance': editBalance(id); break;
       case 'b-save': {
-        const v = parseAmount($('#b-amount').value); const d = $('#b-date').value || todayStr();
+        let v = parseAmount($('#b-amount').value); const d = $('#b-date').value || todayStr();
         if (!isFinite(v)) { toast('Inserisci il saldo'); break; }
+        if ($('#b-neg').checked) v = -Math.abs(v);
         const acc = S.accounts.find(x => x.id === id);
         const ts = d === todayStr() ? Date.now() : Date.parse(d + 'T23:59:59');
         acc.balances.push({ date: d, amount: v, ts }); save(); closeSheet(); render(); toast('Saldo aggiornato'); break;
