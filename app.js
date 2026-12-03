@@ -103,6 +103,7 @@
     let s = String(v).trim().replace(/[\s€]/g, '');
     if (!s) return NaN;
     if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+    else if (/^-?\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
     return round2(parseFloat(s));
   }
   const sum = arr => round2(arr.reduce((a, e) => a + e.amount, 0));
@@ -146,8 +147,54 @@
         [y, m] = addMonth(y, m, 1);
       }
     }
+    for (const card of S.cards) {
+      const p = card.plan;
+      if (!p || !p.active || !(p.rata > 0) || !(p.debt > 0) || !p.start) continue;
+      let [y, m] = p.start.split('-').map(Number); let guard = 0;
+      while ((y < ty || (y === ty && m <= tm)) && guard++ < 240) {
+        const key = `plan:${card.id}|${ymKey(y, m)}`;
+        if (!S.generated[key]) {
+          const remaining = planRemaining(card);
+          if (remaining <= 0.004) break;
+          const date = `${ymKey(y, m)}-${pad(Math.min(Number(card.debitDay) || 15, daysIn(y, m)))}`;
+          if (date <= t) {
+            const e = { id: uid(), date, amount: round2(Math.min(p.rata, remaining)), cat: p.cat || 'rate', desc: `Rata ${card.name}`, pay: card.account, rec: 'plan:' + card.id, ts: Date.now() };
+            S.expenses.push(e); S.generated[key] = e.id; added.push(e);
+          }
+        }
+        [y, m] = addMonth(y, m, 1);
+      }
+    }
     if (added.length) save();
     return added;
+  }
+  function planPaid(card) {
+    const p = card.plan; if (!p) return 0;
+    return sum(S.expenses.filter(e => e.rec === 'plan:' + card.id && e.date.slice(0, 7) >= p.start));
+  }
+  function planRemaining(card) { const p = card.plan; return p ? round2(Math.max(0, Number(p.debt) - planPaid(card))) : 0; }
+  function planInfo(card) {
+    const p = card.plan; if (!p || !(p.debt > 0) || !(p.rata > 0)) return null;
+    const remaining = planRemaining(card);
+    const t = todayStr(); let [y, m] = [+t.slice(0, 4), +t.slice(5, 7)];
+    // next instalment month: the first month (from the start) not yet generated
+    let [ny, nm] = p.start.split('-').map(Number);
+    while (ymKey(ny, nm) <= ymKey(y, m) && S.generated[`plan:${card.id}|${ymKey(ny, nm)}`]) [ny, nm] = addMonth(ny, nm, 1);
+    const n = remaining > 0 ? Math.ceil(round2(remaining / p.rata) - 1e-9) : 0;
+    const [ly, lm] = addMonth(ny, nm, Math.max(0, n - 1));
+    return { remaining, paid: round2(Number(p.debt) - remaining), n, next: ymKey(ny, nm), last: ymKey(ly, lm), active: !!p.active };
+  }
+  function pendingPlans(y, m, afterDay) {
+    const out = [];
+    for (const card of S.cards) {
+      const p = card.plan;
+      if (!p || !p.active || !(p.rata > 0) || !p.start || p.start > ymKey(y, m)) continue;
+      if (S.generated[`plan:${card.id}|${ymKey(y, m)}`]) continue;
+      const remaining = planRemaining(card); if (remaining <= 0.004) continue;
+      const day = Math.min(Number(card.debitDay) || 15, daysIn(y, m));
+      if (day > afterDay) out.push({ desc: `Rata ${card.name}`, amount: round2(Math.min(p.rata, remaining)), pay: card.account, date: `${ymKey(y, m)}-${pad(day)}` });
+    }
+    return out;
   }
   function pendingRecurring(y, m, afterDay) {
     const out = [];
@@ -189,7 +236,7 @@
     const last = lastBalance(acc);
     const r = { last, after: 0, debitsPast: 0, pendingCards: [], pendingRec: [], stimato: null, fineMese: null };
     if (!last) return r;
-    r.after = sum(S.expenses.filter(e => e.pay === acc.id && (e.ts || 0) > last.ts && isSpesa(e)));
+    r.after = sum(S.expenses.filter(e => e.pay === acc.id && isSpesa(e) && (e.rec ? e.date > last.date : (e.ts || 0) > last.ts)));
     const endMonth = `${ymKey(y, m)}-${pad(daysIn(y, m))}`;
     for (const card of S.cards.filter(c => c.account === acc.id)) {
       for (let k = -3; k <= 0; k++) {
@@ -201,7 +248,7 @@
       }
     }
     r.debitsPast = round2(r.debitsPast);
-    r.pendingRec = pendingRecurring(y, m, d).filter(x => x.pay === acc.id);
+    r.pendingRec = [...pendingRecurring(y, m, d), ...pendingPlans(y, m, d)].filter(x => x.pay === acc.id);
     r.stimato = round2(last.amount - r.after - r.debitsPast);
     r.fineMese = round2(r.stimato - r.pendingCards.reduce((a, x) => a + x.amount, 0) - r.pendingRec.reduce((a, x) => a + Number(x.amount), 0));
     return r;
@@ -574,19 +621,23 @@
   function renderConti() {
     const t = todayStr();
     const calcs = S.accounts.map(a => ({ a, c: accountCalc(a) }));
-    const withBal = calcs.filter(x => x.c.last);
+    const incl = calcs.filter(x => !x.a.excluded);
+    const withBal = incl.filter(x => x.c.last);
     const totStim = round2(withBal.reduce((s, x) => s + x.c.stimato, 0));
     const cardDebt = round2(S.cards.reduce((s, c) => s + cardStatus(c).pending, 0));
-    let html = `<div class="card"><div class="muted small">Liquidità netta stimata</div><div class="hero num">${eur(round2(totStim - cardDebt))}</div>
-      <div class="acc-lines"><div><span>Saldi conti (stimati oggi)</span><b class="num">${eur(totStim)}</b></div><div><span>Carte da addebitare</span><b class="num ${cardDebt ? 'neg' : ''}">${cardDebt ? '−' : ''}${eur(cardDebt)}</b></div></div>
-      ${withBal.length < S.accounts.length ? '<div class="tiny muted" style="margin-top:6px">Inserisci il saldo di tutti i conti per un totale completo.</div>' : ''}</div>
+    const planDebt = round2(S.cards.reduce((s, c) => s + (planInfo(c)?.remaining || 0), 0));
+    let html = `<div class="card"><div class="muted small">Liquidità netta stimata</div><div class="hero num ${totStim - cardDebt - planDebt < 0 ? 'neg' : ''}">${eur(round2(totStim - cardDebt - planDebt))}</div>
+      <div class="acc-lines"><div><span>Saldi conti (stimati oggi)</span><b class="num">${eur(totStim)}</b></div><div><span>Carte da addebitare</span><b class="num ${cardDebt ? 'neg' : ''}">${cardDebt ? '−' : ''}${eur(cardDebt)}</b></div>
+      ${planDebt ? `<div><span>Debiti rateizzati carte</span><b class="num neg">−${eur(planDebt)}</b></div>` : ''}</div>
+      ${withBal.length < incl.length ? '<div class="tiny muted" style="margin-top:6px">Inserisci il saldo di tutti i conti per un totale completo.</div>' : ''}
+      ${calcs.length > incl.length ? `<div class="tiny muted" style="margin-top:4px">Esclusi dal totale: ${calcs.filter(x => x.a.excluded).map(x => esc(x.a.name)).join(', ')}</div>` : ''}</div>
       <h2 style="font-size:15px;margin:16px 4px 8px">Conti correnti</h2>`;
     for (const { a, c } of calcs) {
       if (!c.last) {
         html += `<div class="card"><div class="acc"><div><b>${esc(a.name)}</b><div class="small muted">Nessun saldo inserito</div></div><button class="btn primary" data-action="balance" data-id="${a.id}">Inserisci saldo</button></div></div>`;
         continue;
       }
-      html += `<div class="card"><div class="acc"><div><b>${esc(a.name)}</b><div class="small muted">Saldo stimato oggi</div><div class="big ${c.stimato < 0 ? 'neg' : ''}">${eur(c.stimato)}</div></div>
+      html += `<div class="card${a.excluded ? ' dim' : ''}"><div class="acc"><div><b>${esc(a.name)}</b>${a.excluded ? ' <span class="badge">fuori dal totale</span>' : ''}<div class="small muted">Saldo stimato oggi</div><div class="big ${c.stimato < 0 ? 'neg' : ''}">${eur(c.stimato)}</div></div>
         <button class="btn" data-action="balance" data-id="${a.id}">Aggiorna</button></div>
         <div class="acc-lines">
           <div><span>Saldo inserito il ${fmtDate(c.last.date)}</span><span class="num">${eur(c.last.amount)}</span></div>
@@ -601,10 +652,21 @@
     for (const card of S.cards) {
       const st = cardStatus(card);
       const acc = S.accounts.find(a => a.id === card.account);
+      const pi = planInfo(card);
+      const limit = Number(card.limit) || 0;
+      const avail = limit ? round2(limit - st.pending - (pi?.remaining || 0)) : null;
+      const ymLabel = ym => `${MESI[+ym.slice(5) - 1].toLowerCase()} ${ym.slice(0, 4)}`;
       html += `<div class="amex ${cardClass(card.name)}"><div class="nm"><span>${esc(card.name)}</span><span>💳</span></div>
         <div class="small">Spese di ${MESI[+st.cur.slice(5) - 1].toLowerCase()} (in corso)</div><div class="big">${eur(st.curAmount)}</div>
         <div class="ln"><span>Addebito su ${esc(acc?.name || '—')}</span><b>${fmtDate(st.curDebit)}</b></div>
         <div class="ln"><span>${MESI[+st.prev.slice(5) - 1]}: ${eur(st.prevAmount)}</span><b>${st.prevDone ? 'addebitato il ' : 'in arrivo il '}${fmtDate(st.prevDebit)}</b></div>
+        ${limit ? `<div class="ln" style="margin-top:6px"><span>Plafond ${eur(limit)}</span><b>Disponibile ${eur(avail)}</b></div>
+          <div class="progress" style="background:rgba(255,255,255,.45)"><div style="width:${Math.max(0, Math.min(100, (limit - avail) / limit * 100))}%;background:#1b1b1b"></div></div>` : ''}
+        ${pi ? `<div style="margin-top:10px;padding-top:8px;border-top:1px solid rgba(0,0,0,.15)">
+          <div class="ln"><span><b>Rateizzazione</b> · rata ${eur(Number(card.plan.rata))}</span><b>Residuo ${eur(pi.remaining)}</b></div>
+          <div class="progress" style="background:rgba(255,255,255,.45)"><div style="width:${Number(card.plan.debt) ? pi.paid / Number(card.plan.debt) * 100 : 0}%;background:#0a7d1f"></div></div>
+          <div class="ln" style="margin-top:4px"><span>${pi.remaining > 0 ? `${pi.n} ${pi.n === 1 ? 'rata' : 'rate'} · prossima a ${ymLabel(pi.next)}` : 'Debito estinto 🎉'}</span><b>${pi.remaining > 0 ? `a zero a ${ymLabel(pi.last)}` : ''}</b></div>
+          ${pi.active ? '' : '<div class="tiny">Rateizzazione in pausa</div>'}</div>` : ''}
         <div class="btn-row"><button class="btn" data-action="card-detail" data-id="${card.id}">Dettaglio ed estratti</button><button class="btn" data-action="add-card" data-id="${card.id}">+ Spesa con carta</button></div></div>`;
     }
     html += `<div class="tiny muted" style="margin:4px 4px 12px">Le spese con carta contano nel giorno dell'acquisto, nella loro categoria. L'addebito del mese dopo scala solo il saldo del conto e non viene contato di nuovo come spesa.</div>`;
@@ -683,6 +745,8 @@
 
   // ---------- settings ----------
   function openSettings() {
+    const keep = sheetCtx?.kind === 'settings' ? sheet.scrollTop : 0;
+    setTimeout(() => { if (keep) sheet.scrollTop = keep; }, 0);
     const pm = payMethods();
     const persisted = UI.persisted === true ? 'attiva' : UI.persisted === false ? 'non concessa dal browser' : 'verifica…';
     const html = `<div class="sheet-h"><h2>Impostazioni</h2><button class="icon-btn" data-action="close" aria-label="Chiudi">✕</button></div>
@@ -690,11 +754,11 @@
         <label class="fld"><span>Budget mensile (€, 0 = nessuno)</span><input class="inp" id="s-budget" inputmode="decimal" value="${num2(S.settings.budget || 0)}"></label>
         <label class="fld"><span>Pagamento predefinito</span><select class="inp" id="s-pay">${pm.map(p => `<option value="${p.id}" ${S.settings.defaultPay === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
         <button class="btn primary" data-action="s-save-gen">Salva</button></div>
-      <div class="card"><h2>Categorie</h2><ul class="set-list">${S.categories.map(c => `<li data-action="cat-edit" data-id="${c.id}" class="${c.hidden ? 'dim' : ''}"><span>${esc(c.icon)}</span><span class="grow">${esc(c.name)}${c.legacy ? ' <span class="badge">storico</span>' : ''}${c.notExpense ? ' <span class="badge">non è spesa</span>' : ''}${c.budget === false ? ' <span class="badge">fuori budget</span>' : ''}${c.hidden ? ' <span class="badge">nascosta</span>' : ''}</span><span class="chev">›</span></li>`).join('')}</ul>
+      <div class="card"><h2>Categorie</h2><ul class="set-list">${S.categories.map(c => `<li data-action="cat-edit" data-id="${c.id}" class="${c.hidden ? 'dim' : ''}">${moveBtns('categories', c.id)}<span>${esc(c.icon)}</span><span class="grow">${esc(c.name)}${c.legacy ? ' <span class="badge">storico</span>' : ''}${c.notExpense ? ' <span class="badge">non è spesa</span>' : ''}${c.budget === false ? ' <span class="badge">fuori budget</span>' : ''}${c.hidden ? ' <span class="badge">nascosta</span>' : ''}</span><span class="chev">›</span></li>`).join('')}</ul>
         <button class="btn" style="margin-top:8px" data-action="cat-edit" data-id="">+ Nuova categoria</button></div>
-      <div class="card"><h2>Conti correnti</h2><ul class="set-list">${S.accounts.map(a => `<li data-action="acc-edit" data-id="${a.id}"><span>🏦</span><span class="grow">${esc(a.name)}</span><span class="chev">›</span></li>`).join('')}</ul>
+      <div class="card"><h2>Conti correnti</h2><ul class="set-list">${S.accounts.map(a => `<li data-action="acc-edit" data-id="${a.id}" class="${a.excluded ? 'dim' : ''}">${moveBtns('accounts', a.id)}<span>🏦</span><span class="grow">${esc(a.name)}${a.excluded ? ' <span class="badge">fuori dal totale</span>' : ''}</span><span class="chev">›</span></li>`).join('')}</ul>
         <button class="btn" style="margin-top:8px" data-action="acc-edit" data-id="">+ Nuovo conto</button></div>
-      <div class="card"><h2>Carte di credito</h2><ul class="set-list">${S.cards.map(c => `<li data-action="card-edit" data-id="${c.id}"><span>💳</span><span class="grow">${esc(c.name)}<div class="tiny muted">Addebito il ${c.debitDay} del mese dopo su ${esc(S.accounts.find(a => a.id === c.account)?.name || '—')}</div></span><span class="chev">›</span></li>`).join('')}</ul>
+      <div class="card"><h2>Carte di credito</h2><ul class="set-list">${S.cards.map(c => `<li data-action="card-edit" data-id="${c.id}">${moveBtns('cards', c.id)}<span>💳</span><span class="grow">${esc(c.name)}<div class="tiny muted">Addebito il ${c.debitDay} del mese dopo su ${esc(S.accounts.find(a => a.id === c.account)?.name || '—')}${Number(c.limit) ? ` · plafond ${eur(Number(c.limit))}` : ''}${c.plan?.debt ? ` · rateizzazione ${eur(Number(c.plan.rata))}/mese` : ''}</div></span><span class="chev">›</span></li>`).join('')}</ul>
         <button class="btn" style="margin-top:8px" data-action="card-edit" data-id="">+ Nuova carta</button></div>
       <div class="card"><h2>Spese ricorrenti</h2><div class="tiny muted" style="margin-bottom:6px">Vengono aggiunte da sole nel giorno indicato.</div><ul class="set-list">${S.recurring.map(r => `<li data-action="rec-edit" data-id="${r.id}" class="${r.active ? '' : 'dim'}"><span>${esc(catIcon(r.cat))}</span><span class="grow">${esc(r.desc)}<div class="tiny muted">${eur(Number(r.amount))} · ${r.freq === 'annuale' ? `ogni anno a ${MESI[(Number(r.month) || 1) - 1].toLowerCase()}` : 'ogni mese'}, giorno ${r.day} · ${esc(payName(r.pay))}${r.active ? '' : ' · disattivata'}</div></span><span class="chev">›</span></li>`).join('') || '<li class="muted">Nessuna</li>'}</ul>
         <button class="btn" style="margin-top:8px" data-action="rec-edit" data-id="">+ Nuova ricorrente</button></div>
@@ -707,6 +771,7 @@
       <div class="tiny muted" style="text-align:center;margin:10px 0 20px">SpeseSmart ${VERSION}</div>`;
     openSheet(html, { kind: 'settings' }, true);
   }
+  const moveBtns = (list, id) => `<span class="mv"><button class="icon-btn" data-action="move" data-list="${list}" data-id="${id}" data-dir="-1" aria-label="Sposta su">▲</button><button class="icon-btn" data-action="move" data-list="${list}" data-id="${id}" data-dir="1" aria-label="Sposta giù">▼</button></span>`;
   function years() {
     const set = new Set(S.expenses.map(e => +e.date.slice(0, 4))); set.add(new Date().getFullYear());
     return [...set].sort((a, b) => b - a);
@@ -737,22 +802,54 @@
   function editAccount(id) {
     const a = id ? S.accounts.find(x => x.id === id) : { name: '' };
     const inUse = id && (S.cards.some(c => c.account === id) || S.expenses.some(e => e.pay === id));
-    formSheet(id ? 'Conto' : 'Nuovo conto', `<label class="fld"><span>Nome del conto</span><input class="inp" id="a-name" value="${esc(a.name)}"></label>`,
-      () => { const n = $('#a-name').value.trim(); if (!n) { toast('Scrivi un nome'); return false; } if (id) a.name = n; else S.accounts.push({ id: 'a-' + uid(), name: n, balances: [] }); return true; },
+    formSheet(id ? 'Conto' : 'Nuovo conto', `<label class="fld"><span>Nome del conto</span><input class="inp" id="a-name" value="${esc(a.name)}"></label>
+      <label class="check"><input type="checkbox" id="a-incl" ${a.excluded ? '' : 'checked'}> Conta nella liquidità netta</label>
+      ${id && inUse ? '<div class="small muted">Il conto è usato da spese o carte, quindi non si può eliminare. Puoi escluderlo dal totale.</div>' : ''}`,
+      () => {
+        const n = $('#a-name').value.trim(); if (!n) { toast('Scrivi un nome'); return false; }
+        const excluded = !$('#a-incl').checked;
+        if (id) Object.assign(a, { name: n, excluded }); else S.accounts.push({ id: 'a-' + uid(), name: n, balances: [], excluded });
+        return true;
+      },
       id && !inUse ? () => { S.accounts = S.accounts.filter(x => x.id !== id); return true; } : null);
   }
   function editCard(id) {
     const c = id ? S.cards.find(x => x.id === id) : { name: '', account: S.accounts[0]?.id, debitDay: 15 };
     const inUse = id && S.expenses.some(e => e.pay === id);
+    const t = todayStr(); const p = c.plan || {};
+    const [ny, nm] = addMonth(+t.slice(0, 4), +t.slice(5, 7), +t.slice(8, 10) >= (Number(c.debitDay) || 15) ? 1 : 0);
+    const pi = id ? planInfo(c) : null;
     formSheet(id ? 'Carta' : 'Nuova carta', `
       <label class="fld"><span>Nome della carta</span><input class="inp" id="k-name" value="${esc(c.name)}"></label>
       <label class="fld"><span>Conto di addebito</span><select class="inp" id="k-acc">${S.accounts.map(a => `<option value="${a.id}" ${c.account === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
-      <label class="fld"><span>Giorno di addebito (mese successivo)</span><input class="inp" id="k-day" type="number" min="1" max="31" value="${c.debitDay}"></label>`,
+      <label class="fld"><span>Giorno di addebito (mese successivo)</span><input class="inp" id="k-day" type="number" min="1" max="31" value="${c.debitDay}"></label>
+      <label class="fld"><span>Plafond (€, vuoto se non ti interessa)</span><input class="inp" id="k-limit" inputmode="decimal" value="${Number(c.limit) ? num2(Number(c.limit)) : ''}"></label>
+      <div class="sec-t" style="margin-top:4px">Rateizzazione / piano di rientro</div>
+      <div class="tiny muted" style="margin-bottom:8px">Se sulla carta hai un debito che rimborsi a rate: ogni mese, nel giorno di addebito, l'app registra la rata sul conto e scala il residuo fino a zero.</div>
+      ${pi ? `<div class="small muted" style="margin-bottom:8px">Oggi: residuo ${eur(pi.remaining)}, ${pi.n} rate rimanenti.</div>` : ''}
+      <label class="fld"><span>Debito residuo (€)</span><input class="inp" id="k-debt" inputmode="decimal" value="${p.debt ? num2(pi ? pi.remaining : Number(p.debt)) : ''}"></label>
+      <label class="fld"><span>Rata mensile (€)</span><input class="inp" id="k-rata" inputmode="decimal" value="${p.rata ? num2(Number(p.rata)) : ''}"></label>
+      <label class="fld"><span>Mese della prossima rata</span><input class="inp" id="k-start" type="month" value="${pi ? pi.next : (p.start || ymKey(ny, nm))}"></label>
+      <label class="fld"><span>Categoria della rata</span><select class="inp" id="k-cat">${S.categories.filter(x => !x.legacy).map(x => `<option value="${x.id}" ${(p.cat || 'rate') === x.id ? 'selected' : ''}>${esc(x.icon + ' ' + x.name)}</option>`).join('')}</select></label>
+      <label class="check"><input type="checkbox" id="k-active" ${p.debt ? (p.active ? 'checked' : '') : 'checked'}> Rateizzazione attiva</label>
+      <div class="tiny muted">Per non contarla nelle spese scegli la categoria "Giroconti tra conti".</div>`,
       () => {
         const n = $('#k-name').value.trim(); const day = Math.max(1, Math.min(31, parseInt($('#k-day').value, 10) || 15));
         if (!n) { toast('Scrivi un nome'); return false; }
-        const vals = { name: n, account: $('#k-acc').value, debitDay: day };
+        const limit = parseAmount($('#k-limit').value);
+        const debt = parseAmount($('#k-debt').value), rata = parseAmount($('#k-rata').value);
+        let plan = null;
+        if (debt > 0 || rata > 0) {
+          if (!(debt > 0 && rata > 0)) { toast('Per la rateizzazione servono debito residuo e rata'); return false; }
+          const start = $('#k-start').value || ymKey(ny, nm);
+          const same = c.plan && pi && Math.abs(pi.remaining - debt) < 0.005 && c.plan.start <= start;
+          // a changed residual restarts the plan from the chosen month
+          plan = same ? { ...c.plan, rata, cat: $('#k-cat').value, active: $('#k-active').checked }
+            : { debt, rata, start, cat: $('#k-cat').value, active: $('#k-active').checked };
+        }
+        const vals = { name: n, account: $('#k-acc').value, debitDay: day, limit: isFinite(limit) && limit > 0 ? limit : null, plan };
         if (id) Object.assign(c, vals); else S.cards.push({ id: 'k-' + uid(), statements: {}, ...vals });
+        const added = runRecurring(); if (added.length) toast(`Registrate ${added.length} rate`);
         return true;
       },
       id && !inUse ? () => { S.cards = S.cards.filter(x => x.id !== id); return true; } : null);
@@ -789,7 +886,7 @@
       <input class="amount-inp" id="b-amount" inputmode="decimal" placeholder="0,00 €" value="" aria-label="Saldo">
       <label class="check" style="margin-top:-6px;margin-bottom:10px"><input type="checkbox" id="b-neg" ${last && last.amount < 0 ? 'checked' : ''}> Saldo negativo (conto in rosso)</label>
       <label class="fld"><span>Data del saldo</span><input class="inp" type="date" id="b-date" value="${todayStr()}"></label>
-      ${a.balances.length ? `<div class="sec-t">Storico saldi</div><ul class="list">${a.balances.slice().sort((x, y) => y.ts - x.ts).slice(0, 12).map(b => `<li class="item"><div class="grow">${fmtDate(b.date)}</div><div class="a">${eur(b.amount)}</div></li>`).join('')}</ul>` : ''}
+      ${a.balances.length ? `<div class="sec-t">Storico saldi</div><ul class="list">${a.balances.slice().sort((x, y) => y.ts - x.ts).slice(0, 12).map(b => `<li class="item"><div class="grow">${fmtDate(b.date)}</div><div class="a">${eur(b.amount)}</div><button class="icon-btn" data-action="bal-del" data-id="${a.id}" data-ts="${b.ts}" aria-label="Elimina saldo">✕</button></li>`).join('')}</ul>` : ''}
       <div class="sheet-actions"><button class="btn primary" data-action="b-save" data-id="${a.id}">Salva saldo</button></div>`, { kind: 'balance' });
     if (last) $('#b-amount').placeholder = num2(Math.abs(last.amount));
     setTimeout(() => $('#b-amount')?.focus(), 60);
@@ -985,6 +1082,16 @@
       case 'f-save': if (sheetCtx.onSave() !== false) { save(); render(); back(); } break;
       case 'f-del': if (confirm('Eliminare?')) { sheetCtx.onDelete(); save(); render(); back(); } break;
       case 'balance': editBalance(id); break;
+      case 'bal-del': {
+        const acc = S.accounts.find(x => x.id === id); const ts = +el.dataset.ts;
+        if (acc && confirm('Eliminare questo saldo?')) { acc.balances = acc.balances.filter(b => b.ts !== ts); save(); render(); editBalance(id); }
+        break;
+      }
+      case 'move': {
+        const arr = S[el.dataset.list]; const i = arr.findIndex(x => x.id === id); const j = i + Number(el.dataset.dir);
+        if (i >= 0 && j >= 0 && j < arr.length) { [arr[i], arr[j]] = [arr[j], arr[i]]; save(); render(); openSettings(); }
+        break;
+      }
       case 'b-save': {
         let v = parseAmount($('#b-amount').value); const d = $('#b-date').value || todayStr();
         if (!isFinite(v)) { toast('Inserisci il saldo'); break; }

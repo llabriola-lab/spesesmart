@@ -330,3 +330,7 @@ label.fld > span { display: block; font-size: 13px; color: var(--text-2); margin
   .quick { grid-template-columns: repeat(6, 1fr); }
   .donut-wrap { grid-template-columns: 260px 1fr; align-items: center; }
 }
+
+.mv { display: inline-flex; flex-direction: column; margin-right: -4px; }
+.mv .icon-btn { width: 28px; height: 20px; border-radius: 6px; font-size: 10px; color: var(--text-3); }
+.sec-t { font-size: 13px; color: var(--text-2); font-weight: 600; margin: 14px 0 6px; }
