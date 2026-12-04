@@ -83,9 +83,47 @@
       S = raw ? normalize(JSON.parse(raw)) : defaultState();
     } catch (e) { S = defaultState(); }
   }
-  function save() {
+  function saveRaw() {
     try { localStorage.setItem(KEY, JSON.stringify(S)); }
     catch (e) { toast('Errore nel salvataggio: ' + e.message); }
+  }
+  function save() { saveRaw(); scheduleAutoBackup(); }
+
+  // ---------- automatic backup (Android: Documenti/SpeseSmart) ----------
+  const AUTO_DIR = 'SpeseSmart', AUTO_KEEP = 30;
+  let autoTimer = null, autoRunning = false;
+  const autoEnabled = () => NATIVE && !!Fs && S.settings.autoBackup !== false;
+  function scheduleAutoBackup(delay = 4000) {
+    if (!autoEnabled()) return;
+    clearTimeout(autoTimer); autoTimer = setTimeout(() => autoBackup(), delay);
+  }
+  async function autoBackup(manual = false) {
+    if (!autoEnabled() || autoRunning) return false;
+    autoRunning = true;
+    const day = todayStr();
+    try {
+      const data = JSON.stringify({ app: 'spesesmart', kind: 'backup', exportedAt: new Date().toISOString(), ...S });
+      await Fs.Filesystem.writeFile({ path: `${AUTO_DIR}/SpeseSmart-backup-${day}.json`, data, directory: Fs.Directory.Documents, encoding: Fs.Encoding.UTF8, recursive: true });
+      S.settings.autoBackupAt = Date.now(); S.settings.autoBackupError = null;
+      if (S.settings.autoBackupPruned !== day) {
+        // keep the last AUTO_KEEP daily copies
+        try {
+          const r = await Fs.Filesystem.readdir({ path: AUTO_DIR, directory: Fs.Directory.Documents });
+          const files = (r.files || []).map(f => typeof f === 'string' ? f : f.name).filter(n => /^SpeseSmart-backup-\d{4}-\d{2}-\d{2}\.json$/.test(n)).sort();
+          for (const n of files.slice(0, Math.max(0, files.length - AUTO_KEEP))) {
+            try { await Fs.Filesystem.deleteFile({ path: `${AUTO_DIR}/${n}`, directory: Fs.Directory.Documents }); } catch (e) { /* file of an older install */ }
+          }
+        } catch (e) { /* listing is optional */ }
+        S.settings.autoBackupPruned = day;
+      }
+      saveRaw();
+      if (manual) toast('Copia salvata in Documenti/SpeseSmart');
+      return true;
+    } catch (e) {
+      S.settings.autoBackupError = String(e?.message || e); saveRaw();
+      if (manual) toast('Backup automatico non riuscito: ' + S.settings.autoBackupError);
+      return false;
+    } finally { autoRunning = false; }
   }
 
   // ---------- utilities ----------
@@ -354,9 +392,12 @@
       html += `<div class="banner"><b>Benvenuto in SpeseSmart</b>Importa il file dei dati iniziali (spese 2026, conti, carte e abbonamenti) oppure inizia ad aggiungere spese con il tasto +.
         <div class="btn-row"><button class="btn primary" data-action="import">Importa dati iniziali</button></div></div>`;
     } else {
-      const lb = S.settings.lastBackup;
+      const lb = Math.max(S.settings.lastBackup || 0, autoEnabled() && !S.settings.autoBackupError ? (S.settings.autoBackupAt || 0) : 0) || null;
       const days = lb ? Math.floor((Date.now() - lb) / 864e5) : null;
-      if (days === null || days >= 14) {
+      if (autoEnabled() && S.settings.autoBackupError) {
+        html += `<div class="banner warn"><b>Backup automatico non riuscito</b>${esc(S.settings.autoBackupError)}
+          <div class="btn-row"><button class="btn" data-action="auto-now">Riprova</button><button class="btn" data-action="backup">Backup manuale</button></div></div>`;
+      } else if (days === null || days >= 14) {
         html += `<div class="banner warn"><b>${days === null ? 'Nessun backup ancora' : `Ultimo backup ${days} giorni fa`}</b>I dati vivono solo su questo telefono: salva un backup su Drive ogni tanto.
           <div class="btn-row"><button class="btn" data-action="backup">Fai il backup ora</button></div></div>`;
       }
@@ -822,6 +863,12 @@
         <button class="btn" style="margin-top:8px" data-action="card-edit" data-id="">+ Nuova carta</button></div>
       <div class="card"><h2>Spese ricorrenti</h2><div class="tiny muted" style="margin-bottom:6px">Quelle a giorno fisso si aggiungono da sole; quelle a data variabile le confermi tu da Oggi.</div><ul class="set-list">${S.recurring.map(r => `<li data-action="rec-edit" data-id="${r.id}" class="${r.active ? '' : 'dim'}"><span>${esc(catIcon(r.cat))}</span><span class="grow">${esc(r.desc)}<div class="tiny muted">${eur(Number(r.amount))} · ${r.freq === 'annuale' ? `ogni anno a ${MESI[(Number(r.month) || 1) - 1].toLowerCase()}` : 'ogni mese'}, ${r.variable ? 'giorno variabile' : `giorno ${r.day}`} · ${esc(payName(r.pay))}${r.active ? '' : ' · disattivata'}</div></span><span class="chev">›</span></li>`).join('') || '<li class="muted">Nessuna</li>'}</ul>
         <button class="btn" style="margin-top:8px" data-action="rec-edit" data-id="">+ Nuova ricorrente</button></div>
+      ${NATIVE ? `<div class="card"><h2>Backup automatico</h2>
+        <label class="check"><input type="checkbox" id="s-auto" ${S.settings.autoBackup !== false ? 'checked' : ''}> Salva da solo una copia dei dati sul telefono</label>
+        <div class="small muted">A ogni modifica l'app aggiorna la copia del giorno in <b>Documenti/SpeseSmart</b> (in "I miei file"). Tiene le ultime ${AUTO_KEEP} giornate e cancella le più vecchie. Per ripristinare: Importa → scegli il file da quella cartella.</div>
+        <div class="small" style="margin-top:8px">${S.settings.autoBackupError ? `<span class="neg">Ultimo tentativo non riuscito: ${esc(S.settings.autoBackupError)}</span>` : S.settings.autoBackupAt ? `Ultima copia: ${fmtDate(ymd(new Date(S.settings.autoBackupAt)))} alle ${new Date(S.settings.autoBackupAt).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}` : 'Nessuna copia ancora'}</div>
+        <div class="btn-row"><button class="btn" data-action="auto-now">Salva una copia adesso</button></div>
+        <div class="tiny muted" style="margin-top:8px">La copia resta sul telefono: per averla anche fuori, ogni tanto usa "Backup (.json)" e salvalo su Drive.</div></div>` : ''}
       <div class="card"><h2>Dati e backup</h2>
         <div class="small muted">${S.expenses.length} spese salvate su questo telefono · memoria persistente: ${persisted}${S.settings.lastBackup ? ` · ultimo backup ${fmtDate(ymd(new Date(S.settings.lastBackup)))}` : ''}</div>
         <div class="btn-row"><button class="btn primary" data-action="backup">Backup (.json)</button><button class="btn" data-action="import">Importa</button></div>
@@ -1225,6 +1272,7 @@
         save(); render(); cardDetail(id); break;
       }
       case 'backup': exportBackup(); break;
+      case 'auto-now': autoBackup(true).then(() => { render(); if (sheetCtx?.kind === 'settings') openSettings(); }); break;
       case 'import': fileInput.click(); break;
       case 'imp-replace': if (confirm('Sostituire tutti i dati del telefono con quelli del file?')) doImport(sheetCtx.data, 'replace'); break;
       case 'imp-merge': doImport(sheetCtx.data, 'merge'); break;
@@ -1243,6 +1291,7 @@
     if (id === 'f-month') { UI.fMonth = ev.target.value; renderAnnoList(); }
     if (id === 'f-cat') { UI.fCat = ev.target.value; renderAnnoList(); }
     if (id === 'f-pay') { UI.fPay = ev.target.value; renderAnnoList(); }
+    if (id === 's-auto') { S.settings.autoBackup = ev.target.checked; saveRaw(); if (ev.target.checked) autoBackup(true); else toast('Backup automatico spento'); }
   });
   document.addEventListener('keydown', ev => {
     if (ev.key === 'Escape' && !sheet.hidden) closeSheet();
@@ -1251,6 +1300,8 @@
 
   // ---------- start ----------
   load();
+  if (autoEnabled() && (!S.settings.autoBackupAt || ymd(new Date(S.settings.autoBackupAt)) !== todayStr())) scheduleAutoBackup(1500);
+  if (NATIVE && AppP) AppP.addListener('pause', () => { if (autoTimer) { clearTimeout(autoTimer); autoBackup(); } });
   const added = runRecurring();
   if (added.length) UI.notice = added.map(e => `${esc(e.desc)} ${eur(e.amount)}`).join(' · ');
   render();
