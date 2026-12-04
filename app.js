@@ -1079,6 +1079,7 @@
     let o;
     try { o = JSON.parse(await f.text()); if (!o || !Array.isArray(o.expenses)) throw new Error(); }
     catch (e) { toast('File non valido: serve un backup o il file dei dati iniziali di SpeseSmart'); return; }
+    if (o.kind === 'aggiornamento') { if (confirm(o.description || 'Applicare l\'aggiornamento ai dati?')) doImport(o, 'merge'); return; }
     if (!S.expenses.length) { doImport(o, 'replace'); return; }
     openSheet(`<div class="sheet-h"><h2>Importa dati</h2><button class="icon-btn" data-action="close" aria-label="Chiudi">✕</button></div>
       <p class="small">Il file contiene ${o.expenses.length} spese. Sul telefono ce ne sono già ${S.expenses.length}.</p>
@@ -1091,12 +1092,19 @@
       const n = normalize(o);
       const ids = new Set(S.expenses.map(e => e.id)); let k = 0;
       for (const e of n.expenses) if (!ids.has(e.id)) { S.expenses.push(e); k++; }
-      for (const key of ['categories', 'accounts', 'cards', 'recurring']) {
+      // only lists the file really contains (normalize fills the others with defaults)
+      for (const key of ['categories', 'accounts', 'cards', 'recurring', 'funds']) {
+        if (!Array.isArray(o[key])) continue;
         const have = new Set(S[key].map(x => x.id));
         for (const x of n[key]) if (!have.has(x.id)) S[key].push(x);
       }
-      Object.assign(S.generated, n.generated);
-      toast(`Aggiunte ${k} spese`);
+      Object.assign(S.generated, o.generated || {});
+      // corrections shipped with an update file
+      const pt = o.patch || {}; let changed = 0, removed = 0;
+      for (const [id, v] of Object.entries(pt.recurring || {})) { const r = S.recurring.find(x => x.id === id); if (r) { Object.assign(r, v); changed++; } }
+      for (const [id, v] of Object.entries(pt.expenses || {})) { const e = S.expenses.find(x => x.id === id); if (e) { Object.assign(e, v); changed++; } }
+      if (Array.isArray(pt.deleteExpenses)) { const del = new Set(pt.deleteExpenses); const before = S.expenses.length; S.expenses = S.expenses.filter(e => !del.has(e.id)); removed = before - S.expenses.length; }
+      toast(`Aggiunte ${k} spese${changed ? `, ${changed} correzioni` : ''}${removed ? `, ${removed} eliminate` : ''}`, null, null, 7000);
     }
     runRecurring(); save(); closeSheet(); render();
     if (mode === 'replace') toast(`Importate ${S.expenses.length} spese`);
