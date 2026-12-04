@@ -103,8 +103,8 @@
     const day = todayStr();
     try {
       const data = JSON.stringify({ app: 'spesesmart', kind: 'backup', exportedAt: new Date().toISOString(), ...S });
-      await Fs.Filesystem.writeFile({ path: `${AUTO_DIR}/SpeseSmart-backup-${day}.json`, data, directory: Fs.Directory.Documents, encoding: Fs.Encoding.UTF8, recursive: true });
-      S.settings.autoBackupAt = Date.now(); S.settings.autoBackupError = null;
+      const w = await Fs.Filesystem.writeFile({ path: `${AUTO_DIR}/SpeseSmart-backup-${day}.json`, data, directory: Fs.Directory.Documents, encoding: Fs.Encoding.UTF8, recursive: true });
+      S.settings.autoBackupAt = Date.now(); S.settings.autoBackupError = null; S.settings.autoBackupUri = w?.uri || null;
       if (S.settings.autoBackupPruned !== day) {
         // keep the last AUTO_KEEP daily copies
         try {
@@ -117,7 +117,7 @@
         S.settings.autoBackupPruned = day;
       }
       saveRaw();
-      if (manual) toast('Copia salvata in Documenti/SpeseSmart');
+      if (manual) toast('Copia salvata in Documents/SpeseSmart');
       return true;
     } catch (e) {
       S.settings.autoBackupError = String(e?.message || e); saveRaw();
@@ -865,9 +865,10 @@
         <button class="btn" style="margin-top:8px" data-action="rec-edit" data-id="">+ Nuova ricorrente</button></div>
       ${NATIVE ? `<div class="card"><h2>Backup automatico</h2>
         <label class="check"><input type="checkbox" id="s-auto" ${S.settings.autoBackup !== false ? 'checked' : ''}> Salva da solo una copia dei dati sul telefono</label>
-        <div class="small muted">A ogni modifica l'app aggiorna la copia del giorno in <b>Documenti/SpeseSmart</b> (in "I miei file"). Tiene le ultime ${AUTO_KEEP} giornate e cancella le più vecchie. Per ripristinare: Importa → scegli il file da quella cartella.</div>
+        <div class="small muted">A ogni modifica l'app aggiorna la copia del giorno nella cartella <b>Documents/SpeseSmart</b> della memoria interna. In "I miei file": Memoria interna → Documents → SpeseSmart (la categoria "Documenti" non mostra questi file). Tiene le ultime ${AUTO_KEEP} giornate e cancella le più vecchie. Per ripristinare: Importa → scegli il file da quella cartella.</div>
         <div class="small" style="margin-top:8px">${S.settings.autoBackupError ? `<span class="neg">Ultimo tentativo non riuscito: ${esc(S.settings.autoBackupError)}</span>` : S.settings.autoBackupAt ? `Ultima copia: ${fmtDate(ymd(new Date(S.settings.autoBackupAt)))} alle ${new Date(S.settings.autoBackupAt).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}` : 'Nessuna copia ancora'}</div>
-        <div class="btn-row"><button class="btn" data-action="auto-now">Salva una copia adesso</button></div>
+        ${S.settings.autoBackupUri ? `<div class="tiny muted" style="margin-top:4px;word-break:break-all">Percorso: ${esc(decodeURIComponent(S.settings.autoBackupUri.replace(/^file:\/\//, '')))}</div>` : ''}
+        <div class="btn-row"><button class="btn" data-action="auto-now">Salva una copia adesso</button>${S.settings.autoBackupUri ? '<button class="btn" data-action="auto-share">Condividi l\'ultima copia</button>' : ''}</div>
         <div class="tiny muted" style="margin-top:8px">La copia resta sul telefono: per averla anche fuori, ogni tanto usa "Backup (.json)" e salvalo su Drive.</div></div>` : ''}
       <div class="card"><h2>Dati e backup</h2>
         <div class="small muted">${S.expenses.length} spese salvate su questo telefono · memoria persistente: ${persisted}${S.settings.lastBackup ? ` · ultimo backup ${fmtDate(ymd(new Date(S.settings.lastBackup)))}` : ''}</div>
@@ -1272,6 +1273,11 @@
         save(); render(); cardDetail(id); break;
       }
       case 'backup': exportBackup(); break;
+      case 'auto-share': {
+        const uri = S.settings.autoBackupUri;
+        if (uri && Shr) Shr.share({ title: 'Backup SpeseSmart', files: [uri], dialogTitle: 'Salva il backup' }).catch(e => { if (!/cancel/i.test(e?.message || '')) toast('Condivisione non riuscita: ' + (e?.message || e)); });
+        break;
+      }
       case 'auto-now': autoBackup(true).then(() => { render(); if (sheetCtx?.kind === 'settings') openSettings(); }); break;
       case 'import': fileInput.click(); break;
       case 'imp-replace': if (confirm('Sostituire tutti i dati del telefono con quelli del file?')) doImport(sheetCtx.data, 'replace'); break;
