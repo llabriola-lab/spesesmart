@@ -3,7 +3,7 @@
   const KEY = 'spesesmart.v1';
   const CAP = window.capacitorExports?.Capacitor;
   const NATIVE = !!CAP?.isNativePlatform?.();
-  const Fs = window.capacitorFilesystem, Shr = window.capacitorShare?.Share, AppP = window.capacitorApp?.App;
+  const Fs = window.capacitorFilesystemPluginCapacitor || window.capacitorFilesystem, Shr = window.capacitorShare?.Share, AppP = window.capacitorApp?.App;
   const VERSION = '1.0.0';
   const MESI = ['Gennaio', 'Febbraio', 'Marzo', 'Aprile', 'Maggio', 'Giugno', 'Luglio', 'Agosto', 'Settembre', 'Ottobre', 'Novembre', 'Dicembre'];
   const MESI_B = ['Gen', 'Feb', 'Mar', 'Apr', 'Mag', 'Giu', 'Lug', 'Ago', 'Set', 'Ott', 'Nov', 'Dic'];
@@ -98,7 +98,10 @@
     clearTimeout(autoTimer); autoTimer = setTimeout(() => autoBackup(), delay);
   }
   async function autoBackup(manual = false) {
-    if (!autoEnabled() || autoRunning) return false;
+    if (!autoEnabled() || autoRunning) {
+      if (manual) toast(!NATIVE || !Fs ? 'Salvataggio dei file non disponibile su questo dispositivo' : autoRunning ? 'Copia già in corso' : 'Il backup automatico è spento');
+      return false;
+    }
     autoRunning = true;
     const day = todayStr();
     try {
