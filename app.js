@@ -69,6 +69,7 @@
     s.accounts = (o.accounts && o.accounts.length ? o.accounts : d.accounts).map(a => ({ balances: [], ...a }));
     s.cards = (o.cards || d.cards).map(c => ({ statements: {}, debitDay: 15, ...c }));
     s.funds = (o.funds || d.funds).map(f => ({ balances: [], ...f }));
+    s.bankSeen = o.bankSeen || {}; s.bankRules = o.bankRules || {};
     s.incomes = (o.incomes || []).filter(i => i && /^\d{4}-\d{2}-\d{2}$/.test(i.date) && isFinite(i.amount)).map(i => ({ ts: Date.parse(i.date), group: 'Entrate', ...i, amount: Math.round(Number(i.amount) * 100) / 100 }));
     s.recurring = (o.recurring || []).map(r => ({ freq: 'mensile', active: true, ...r }));
     s.generated = o.generated || {};
@@ -777,7 +778,8 @@
       <h2 style="font-size:15px;margin:16px 4px 8px">Conti correnti</h2>`;
     for (const { a, c } of calcs) {
       if (!c.last) {
-        html += `<div class="card"><div class="acc"><div><b>${esc(a.name)}</b><div class="small muted">Nessun saldo inserito</div></div><button class="btn primary" data-action="balance" data-id="${a.id}">Inserisci saldo</button></div></div>`;
+        html += `<div class="card"><div class="acc"><div><b>${esc(a.name)}</b><div class="small muted">Nessun saldo inserito</div></div><button class="btn primary" data-action="balance" data-id="${a.id}">Inserisci saldo</button></div>
+          <div class="btn-row"><button class="btn" data-action="bank-import" data-id="${a.id}">Importa movimenti banca</button></div></div>`;
         continue;
       }
       html += `<div class="card${a.excluded ? ' dim' : ''}"><div class="acc"><div><b>${esc(a.name)}</b>${a.excluded ? ' <span class="badge">fuori dal totale</span>' : ''}<div class="small muted">Saldo stimato oggi</div><div class="big ${c.stimato < 0 ? 'neg' : ''}">${eur(c.stimato)}</div></div>
@@ -790,7 +792,8 @@
           ${c.pendingCards.map(x => `<div><span>${esc(x.card)} il ${fmtDate(x.date)}</span><span class="num neg">−${eur(x.amount)}</span></div>`).join('')}
           ${c.pendingRec.map(x => `<div><span>${esc(x.desc)} ${x.byEnd ? 'entro il' : 'il'} ${fmtDate(x.date)}</span><span class="num neg">−${eur(Number(x.amount))}</span></div>`).join('')}
           <div style="border-top:1px solid var(--line);margin-top:4px;padding-top:6px"><b>Previsto a fine mese</b><b class="num ${c.fineMese < 0 ? 'neg' : ''}">${eur(c.fineMese)}</b></div>
-        </div></div>`;
+        </div>
+        <div class="btn-row"><button class="btn" data-action="bank-import" data-id="${a.id}">Importa movimenti banca</button></div></div>`;
     }
     if (S.funds.length) {
       html += `<h2 style="font-size:15px;margin:16px 4px 8px">Fondi pensione</h2>`;
@@ -864,6 +867,215 @@
       <label class="fld"><span>Accreditato su</span><select class="inp" id="i-acc">${S.accounts.map(a => `<option value="${a.id}" ${i.account === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
       <div class="sheet-actions">${id ? '<button class="btn danger" data-action="inc-del" data-id="' + id + '">Elimina</button>' : ''}<button class="btn primary" data-action="inc-save" data-id="${id || ''}">Salva</button></div>`, { kind: 'income' });
   }
+
+
+  // ---------- QUADRATURA CON LA BANCA ----------
+  const bankInput = $('#bank-input');
+  const normTxt = s => String(s || '').replace(/\s+/g, ' ').trim();
+  const titleCase = s => s.toLowerCase().replace(/\b\p{L}/gu, c => c.toUpperCase());
+  function toISO(v) {
+    if (v instanceof Date && !isNaN(v)) return ymd(new Date(v.getTime() + 12 * 3600e3));
+    if (typeof v === 'number') return ymd(new Date(Math.round((v - 25569) * 864e5) + 12 * 3600e3));
+    const m = String(v || '').match(/(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})/);
+    if (m) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${pad(+m[2])}-${pad(+m[1])}`;
+    const m2 = String(v || '').match(/(\d{4})-(\d{2})-(\d{2})/); return m2 ? m2[0] : null;
+  }
+  function toNum(v) { if (typeof v === 'number') return v; const n = parseAmount(String(v || '').replace(/[^\d,.\-]/g, '')); return n; }
+  function parseBankRows(rows) {
+    const hi = rows.findIndex(r => r && r.some(c => /^data$/i.test(normTxt(c))) && r.some(c => /importo/i.test(normTxt(c))));
+    if (hi < 0) throw new Error('Non trovo le colonne "Data" e "Importo" nel file');
+    const H = rows[hi].map(c => normTxt(c).toLowerCase());
+    const col = re => H.findIndex(h => re.test(h));
+    const c = { date: col(/^data$/), op: col(/operazione|descrizione/), det: col(/dettagli|causale/), cat: col(/^categoria/), booked: col(/contabilizz/), amt: col(/importo/) };
+    const out = []; const seen = {};
+    for (const r of rows.slice(hi + 1)) {
+      if (!r) continue;
+      const date = toISO(r[c.date]); const amount = round2(toNum(r[c.amt]));
+      if (!date || !isFinite(amount) || !amount) continue;
+      const op = normTxt(r[c.op]), det = normTxt(c.det >= 0 ? r[c.det] : ''), bankCat = normTxt(c.cat >= 0 ? r[c.cat] : '');
+      const base = `${date}|${amount}|${op.slice(0, 40)}`; seen[base] = (seen[base] || 0) + 1;
+      out.push({ date, amount, op, det, bankCat, booked: c.booked >= 0 ? normTxt(r[c.booked]) : '', key: `${base}#${seen[base]}` });
+    }
+    return out;
+  }
+  function bankKind(m) {
+    const t = (m.op + ' ' + m.det).toUpperCase();
+    if (m.amount > 0) return /STORNO/.test(t) ? 'storno' : 'entrata';
+    if (/PRELIEVO|PRELEVAMENTO/.test(t)) return 'prelievo';
+    if (/AMERICAN EXPRESS|NEXI PAYMENTS|CARTASI|SALDO CARTA/.test(t)) return 'carta';
+    if (/BONIFICO/.test(m.op.toUpperCase())) return 'bonifico';
+    return 'spesa';
+  }
+  function bankParty(m) {
+    let r = m.op.match(/(?:a favore di|disposto da)\s+(.+?)(?:\s+mandato.*)?$/i);
+    if (r) return titleCase(r[1].replace(/\s+S\.?C\.?A\.?.*$|\s+S\.?R\.?L\.?.*$|\s+SE$/i, ''));
+    r = m.det.match(/presso\s+(.+)$/i); if (r) return titleCase(r[1]);
+    if (/^pagamento pos/i.test(m.op) && m.det) return titleCase(m.det.replace(/\s+\d{2}\/\d{2}.*$/, ''));
+    return titleCase(m.op.replace(/^pagamento\s+(pos\s+)?/i, ''));
+  }
+  const partyKey = p => p.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/).filter(w => w.length > 2).slice(0, 2).join(' ');
+  const isMe = p => { const w = (S.settings.myName || '').toLowerCase().split(/\s+/).filter(x => x.length > 2); return w.length > 0 && w.every(x => p.toLowerCase().includes(x)); };
+  function suggestOut(m, party) {
+    const rule = S.bankRules[partyKey(party)]; if (rule && rule.cat) return { cat: rule.cat, desc: rule.desc || party };
+    const t = (m.op + ' ' + m.det + ' ' + party).toUpperCase(); const pl = party.toLowerCase();
+    if (/BONIFICO/.test(m.op.toUpperCase()) && isMe(party)) return { cat: 'giroconti', desc: 'Giroconto' };
+    const recur = S.recurring.find(r => r.desc && t.includes(r.desc.toUpperCase().split(' ').pop()));
+    if (recur) return { cat: recur.cat, desc: recur.desc };
+    const rules = [[/AMAZON/, 'amazon', 'Amazon'], [/CHUBB/, 'abbonamenti', 'Assicurazione Chubb'], [/DAZN|NETFLIX|SPOTIFY|PRIME VIDEO|DISNEY/, 'abbonamenti'],
+      [/AGENZIA DELLE ENTRATE/, 'rate', 'ADE'], [/MERCATORUM/, 'pratiche', 'Universitas Mercatorum'], [/COMMISSION|BOLLO|CANONE|IMPOSTA/, 'varie'],
+      [/TABACCH/, 'fumo', 'Fumo'], [/FARMA|REDCARE|PARAFARM/, 'salute'], [/SUPERMERC|TODIS|CONAD|COOP|CARREFOUR|LIDL|EUROSPIN|MACELLER|PENNY|PAM /, 'spesa', 'Spesa casa'],
+      [/BURGER|RISTORANT|SUSHI|PIZZ|WILD WEST|TRATTORIA|OSTERIA/, 'uscite'], [/MOONEY|ENEL|ACEA|ITALGAS|BOLLETT/, 'casa'], [/LEROY|BRICO/, 'casa'],
+      [/STEAM|INSTANT GAMING|PLAYSTATION|NINTENDO/, 'hobby'], [/BAR |CAFF/, 'bar', 'Bar']];
+    for (const [re, cat, desc] of rules) if (re.test(t) && catOf(cat)) return { cat, desc: desc || party };
+    const bc = m.bankCat.toLowerCase();
+    if (/ristoranti|bar/.test(bc)) return { cat: 'uscite', desc: party };
+    if (/supermercat|alimentari/.test(bc)) return { cat: 'spesa', desc: 'Spesa casa' };
+    if (/salute|farmac/.test(bc)) return { cat: 'salute', desc: party };
+    if (/abbigliamento/.test(bc)) return { cat: 'abbigliamento', desc: party };
+    if (/animali/.test(bc) && catOf('cani')) return { cat: 'cani', desc: party };
+    if (/hi-tech|informatica|elettronica/.test(bc)) return { cat: 'hobby', desc: party };
+    if (/carburant|auto|trasport|pedaggi/.test(bc)) return { cat: 'auto', desc: party };
+    if (/casa|arredament|bricolage|utenze/.test(bc)) return { cat: 'casa', desc: party };
+    if (/tempo libero|spettacol|viaggi/.test(bc)) return { cat: 'uscite', desc: party };
+    return { cat: catOf('varie') ? 'varie' : activeCats()[0]?.id, desc: party };
+  }
+  function suggestIn(m, party) {
+    const rule = S.bankRules['in:' + partyKey(party)];
+    const t = (m.op + ' ' + m.det).toUpperCase(); let month = null;
+    const mm = t.match(/STIPENDIO\s+([A-Z]+)\s+(\d{4})/);
+    if (mm) { const i = MESI.findIndex(x => x.toUpperCase() === mm[1]); if (i >= 0) month = `${mm[2]}-${pad(i + 1)}`; }
+    if (rule) return { group: rule.group, transfer: !!rule.transfer, desc: rule.desc || party, month };
+    if (isMe(party)) return { group: 'Giroconti in entrata', transfer: true, desc: 'Da te stesso', month };
+    if (/STIPENDIO/.test(t)) return { group: `Stipendi ${party.split(' ')[0]}`, transfer: false, desc: '', month };
+    if (/INPS/.test(t)) return { group: 'INPS', transfer: false, desc: /NASPI/.test(t) ? 'NASpI' : 'INPS', month };
+    return { group: 'Altre entrate', transfer: false, desc: party, month };
+  }
+  function bankMatch(accId, movs) {
+    const D = s => new Date(s + 'T12:00').getTime() / 864e5;
+    const used = new Set(S.expenses.filter(e => e.bankKey).map(e => e.id)); const usedIn = new Set((S.incomes || []).filter(i => i.bankKey).map(i => i.id));
+    const res = { matched: [], out: [], inc: [], cash: [], cards: [], storni: [], seen: 0 };
+    const fresh = movs.filter(m => { if (S.bankSeen[m.key]) { res.seen++; return false; } return true; });
+    const outs = fresh.filter(m => m.amount < 0).map(m => ({ ...m, abs: -m.amount, kind: bankKind(m) }));
+    const ins = fresh.filter(m => m.amount > 0).map(m => ({ ...m, kind: bankKind(m) }));
+    // refunds cancel the payment they refer to
+    for (const s of ins.filter(x => x.kind === 'storno')) {
+      const o = outs.find(x => !x.done && Math.abs(x.abs - s.amount) < 0.005 && Math.abs(D(x.date) - D(s.date)) <= 15);
+      if (o) { o.done = s.done = true; res.storni.push(o, s); }
+    }
+    const cashy = new Set(['bar', 'fumo']);
+    const cand = S.expenses.filter(e => !used.has(e.id) && isFinite(e.amount));
+    for (let win = 0; win <= 6; win++) for (const o of outs) {
+      if (o.done || o.kind === 'prelievo' || o.kind === 'carta') continue;
+      const e = cand.find(e => !used.has(e.id) && Math.abs(e.amount - o.abs) < 0.005 && Math.abs(D(e.date) - D(o.date)) === win
+        && !(o.kind !== 'spesa' && cashy.has(e.cat)) && !(o.abs < 10 && win > 1) && !S.cards.some(k => k.id === e.pay));
+      if (e) { used.add(e.id); o.done = true; res.matched.push({ m: o, e }); }
+    }
+    // several bank lines for one expense on the same day (e.g. two insurance debits)
+    for (const e of cand) {
+      if (used.has(e.id) || cashy.has(e.cat)) continue;
+      const pool = outs.filter(o => !o.done && o.kind !== 'prelievo' && o.kind !== 'carta' && Math.abs(D(o.date) - D(e.date)) <= 1);
+      if (pool.length < 2 || pool.length > 14) continue;
+      let found = null; const k = Math.min(pool.length, 11);
+      const rec = (i, acc, picked) => { if (found) return; if (Math.abs(acc - e.amount) < 0.005 && picked.length > 1) { found = picked.slice(); return; } if (i >= k || acc > e.amount + 0.005) return; picked.push(pool[i]); rec(i + 1, acc + pool[i].abs, picked); picked.pop(); rec(i + 1, acc, picked); };
+      rec(0, 0, []);
+      if (found) { used.add(e.id); for (const o of found) { o.done = true; res.matched.push({ m: o, e }); } }
+    }
+    for (const o of outs) {
+      if (o.done) continue;
+      if (o.kind === 'prelievo') { res.cash.push(o); continue; }
+      if (o.kind === 'carta') { res.cards.push(o); continue; }
+      const party = bankParty(o); res.out.push({ m: o, party, sug: suggestOut(o, party) });
+    }
+    const incCand = (S.incomes || []).filter(i => !usedIn.has(i.id));
+    for (const m of ins) {
+      if (m.done) continue;
+      const i = incCand.find(i => !usedIn.has(i.id) && Math.abs(i.amount - m.amount) < 0.005 && Math.abs(D(i.date) - D(m.date)) <= 3);
+      if (i) { usedIn.add(i.id); res.matched.push({ m, i }); continue; }
+      const party = bankParty(m); res.inc.push({ m, party, sug: suggestIn(m, party) });
+    }
+    return res;
+  }
+  function cardFor(m) {
+    const day = +m.date.slice(8, 10); const dd = k => +k.debitDay || 15;
+    const before = S.cards.filter(k => dd(k) <= day).sort((a, b) => dd(b) - dd(a));
+    return before[0] || S.cards.slice().sort((a, b) => dd(a) - dd(b))[0];
+  }
+  function openBankReview(accId, res, fileName) {
+    const acc = S.accounts.find(a => a.id === accId);
+    const catOpts = sel => S.categories.filter(c => !c.legacy).map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.icon + ' ' + c.name)}</option>`).join('');
+    const sec = (t, n) => `<div class="sec-t" style="margin-top:18px">${t}${n !== undefined ? ` · ${n}` : ''}</div>`;
+    const rowOut = (x, i) => `<li class="item" style="flex-wrap:wrap"><input type="checkbox" class="bk-out" data-i="${i}" checked style="width:20px;height:20px">
+      <div class="grow"><div class="t">${esc(x.party)}</div><div class="s">${fmtDate(x.m.date)} · ${esc(x.m.bankCat || x.m.op.slice(0, 40))}</div></div><div class="a">${eur(x.m.abs)}</div>
+      <div style="flex-basis:100%;display:flex;gap:6px;margin-top:6px"><select class="inp bk-cat" data-i="${i}" style="min-height:38px;padding:6px">${catOpts(x.sug.cat)}</select><input class="inp bk-desc" data-i="${i}" value="${esc(x.sug.desc)}" style="min-height:38px;padding:6px"></div></li>`;
+    const groups = [...new Set([...(S.incomes || []).map(i => i.group), ...res.inc.map(x => x.sug.group)])];
+    const rowIn = (x, i) => `<li class="item" style="flex-wrap:wrap"><input type="checkbox" class="bk-in" data-i="${i}" checked style="width:20px;height:20px">
+      <div class="grow"><div class="t">${esc(x.party)}</div><div class="s">${fmtDate(x.m.date)}${x.sug.month ? ' · ' + MESI[+x.sug.month.slice(5) - 1] + ' ' + x.sug.month.slice(0, 4) : ''}</div></div><div class="a delta-down">+${eur(x.m.amount)}</div>
+      <div style="flex-basis:100%;display:flex;gap:6px;margin-top:6px;align-items:center"><input class="inp bk-group" data-i="${i}" list="bk-groups" value="${esc(x.sug.group)}" style="min-height:38px;padding:6px">
+      <label class="check" style="padding:0;white-space:nowrap"><input type="checkbox" class="bk-tr" data-i="${i}" ${x.sug.transfer ? 'checked' : ''}> giroconto</label></div></li>`;
+    // two card debits in the same month: the earlier goes to the card with the earlier debit day
+    const byMonth = {}; for (const x of res.cards) (byMonth[x.date.slice(0, 7)] = byMonth[x.date.slice(0, 7)] || []).push(x);
+    const sortedCards = S.cards.slice().sort((a, b) => (+a.debitDay || 15) - (+b.debitDay || 15));
+    for (const list of Object.values(byMonth)) if (list.length === sortedCards.length) list.slice().sort((a, b) => a.date.localeCompare(b.date)).forEach((x, k) => { x.card = sortedCards[k]; });
+    const rowCard = (x, i) => { const c = x.card || cardFor(x); return `<li class="item"><input type="checkbox" class="bk-card" data-i="${i}" checked style="width:20px;height:20px">
+      <div class="grow"><div class="t">Addebito ${fmtDate(x.date)}</div><div class="s">diventa l'estratto del mese prima</div></div><select class="inp bk-cardsel" data-i="${i}" style="min-height:38px;padding:6px;width:auto">${S.cards.map(k => `<option value="${k.id}" ${k.id === c?.id ? 'selected' : ''}>${esc(k.name)}</option>`).join('')}</select><div class="a">${eur(x.abs)}</div></li>`; };
+    const matchedOut = res.matched.filter(x => x.e), matchedIn = res.matched.filter(x => x.i);
+    const html = `<div class="sheet-h"><h2>Movimenti ${esc(acc?.name || '')}</h2><button class="icon-btn" data-action="close" aria-label="Chiudi">✕</button></div>
+      <div class="small muted">${esc(fileName)} · ${matchedOut.length + matchedIn.length} movimenti già nell'app${res.seen ? ` · ${res.seen} già importati in passato` : ''}</div>
+      ${sec('Uscite da registrare', res.out.length)}${res.out.length ? `<div class="tiny muted">Togli la spunta a quelle da non registrare: non te le riproporrò.</div><ul class="list">${res.out.map(rowOut).join('')}</ul>` : '<div class="empty">Nessuna: le uscite sono tutte nell’app ✓</div>'}
+      ${sec('Entrate da registrare', res.inc.length)}${res.inc.length ? `<datalist id="bk-groups">${groups.map(g => `<option value="${esc(g)}">`).join('')}</datalist><ul class="list">${res.inc.map(rowIn).join('')}</ul>` : '<div class="empty">Nessuna</div>'}
+      ${res.cards.length ? sec('Addebiti delle carte (non sono spese)', res.cards.length) + `<ul class="list">${res.cards.map(rowCard).join('')}</ul>` : ''}
+      ${res.cash.length ? sec('Prelievi in contanti (restano fuori)', res.cash.length) + `<div class="small">${res.cash.map(x => `${fmtDate(x.date)} ${eur(x.abs)}`).join(' · ')}</div>` : ''}
+      ${res.storni.length ? sec('Pagamenti stornati (si annullano)', res.storni.length / 2) : ''}
+      ${matchedOut.length ? `<details style="margin-top:14px"><summary class="small muted">Già nell'app: ${matchedOut.length} uscite${matchedIn.length ? ` e ${matchedIn.length} entrate` : ''}</summary><ul class="list">${[...matchedOut, ...matchedIn].sort((a, b) => b.m.date.localeCompare(a.m.date)).slice(0, 300).map(x => `<li class="item"><div class="grow"><div class="t">${esc(bankParty(x.m))}</div><div class="s">${fmtDate(x.m.date)} → ${esc(x.e ? (x.e.desc || catName(x.e.cat)) + ' del ' + fmtDate(x.e.date) : x.i.group)}</div></div><div class="a">${eur(Math.abs(x.m.amount))}</div></li>`).join('')}</ul></details>` : ''}
+      <div class="sheet-actions"><button class="btn primary" data-action="bk-apply">Registra</button></div>`;
+    openSheet(html, { kind: 'bank', accId, res }, true);
+  }
+  function applyBank() {
+    const { accId, res } = sheetCtx; let nOut = 0, nIn = 0, nCard = 0; const now = Date.now();
+    document.querySelectorAll('.bk-out').forEach(cb => {
+      const x = res.out[+cb.dataset.i];
+      if (!cb.checked) { S.bankSeen[x.m.key] = 'ignorato'; return; }
+      const cat = document.querySelector(`.bk-cat[data-i="${cb.dataset.i}"]`).value; const desc = document.querySelector(`.bk-desc[data-i="${cb.dataset.i}"]`).value.trim();
+      S.expenses.push({ id: uid(), date: x.m.date, amount: x.m.abs, cat, desc, pay: accId, ts: Date.parse(x.m.date + 'T12:00'), bankKey: x.m.key });
+      S.bankRules[partyKey(x.party)] = { cat, desc }; S.bankSeen[x.m.key] = 'aggiunto'; nOut++;
+    });
+    document.querySelectorAll('.bk-in').forEach(cb => {
+      const x = res.inc[+cb.dataset.i];
+      if (!cb.checked) { S.bankSeen[x.m.key] = 'ignorato'; return; }
+      const group = document.querySelector(`.bk-group[data-i="${cb.dataset.i}"]`).value.trim() || 'Altre entrate'; const transfer = document.querySelector(`.bk-tr[data-i="${cb.dataset.i}"]`).checked;
+      S.incomes = S.incomes || [];
+      S.incomes.push({ id: 'in-' + uid(), group, month: x.sug.month, date: x.m.date, amount: x.m.amount, desc: x.sug.desc, account: accId, transfer, ts: Date.parse(x.m.date + 'T12:00'), bankKey: x.m.key });
+      S.bankRules['in:' + partyKey(x.party)] = { group, transfer, desc: x.sug.desc }; S.bankSeen[x.m.key] = 'aggiunto'; nIn++;
+    });
+    document.querySelectorAll('.bk-card').forEach(cb => {
+      const x = res.cards[+cb.dataset.i]; S.bankSeen[x.key] = cb.checked ? 'carta' : 'ignorato';
+      if (!cb.checked) return;
+      const card = S.cards.find(k => k.id === document.querySelector(`.bk-cardsel[data-i="${cb.dataset.i}"]`).value); if (!card) return;
+      const [y, m] = x.date.split('-').map(Number); const ym = ymKey(...addMonth(y, m, -1));
+      card.statements[ym] = { ...(card.statements[ym] || {}), real: x.abs }; nCard++;
+    });
+    for (const x of res.matched) { S.bankSeen[x.m.key] = 'trovato'; if (x.e) x.e.bankKey = x.m.key; if (x.i) x.i.bankKey = x.m.key; }
+    for (const x of [...res.cash, ...res.storni]) S.bankSeen[x.key] = 'escluso';
+    save(); closeSheet(); render();
+    toast(`Registrate ${nOut} uscite e ${nIn} entrate${nCard ? `, ${nCard} estratti carta` : ''}`, null, null, 6000);
+  }
+  bankInput.addEventListener('change', async () => {
+    const f = bankInput.files[0]; bankInput.value = ''; if (!f) return;
+    try {
+      const XLSX = await loadXlsx();
+      const wb = XLSX.read(await f.arrayBuffer(), { type: 'array', cellDates: true });
+      let movs = [];
+      for (const n of wb.SheetNames) {
+        const ws = wb.Sheets[n];
+        // some bank exports declare a smaller sheet range than the rows they contain
+        let maxR = 0, maxC = 0; for (const k in ws) { if (k[0] === '!') continue; const c = XLSX.utils.decode_cell(k); if (c.r > maxR) maxR = c.r; if (c.c > maxC) maxC = c.c; }
+        ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: maxR, c: maxC } });
+        try { movs = parseBankRows(XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' })); if (movs.length) break; } catch (e) { /* next sheet */ }
+      }
+      if (!movs.length) throw new Error('Nel file non ho trovato movimenti');
+      openBankReview(UI.bankAcc, bankMatch(UI.bankAcc, movs), f.name);
+    } catch (e) { toast('File non letto: ' + (e?.message || e), null, null, 7000); }
+  });
 
   // ---------- sheet (modal) ----------
   const sheet = $('#sheet'), backdrop = $('#sheet-backdrop');
@@ -945,6 +1157,7 @@
     const html = `<div class="sheet-h"><h2>Impostazioni</h2><button class="icon-btn" data-action="close" aria-label="Chiudi">✕</button></div>
       <div class="card"><h2>Generale</h2>
         <label class="fld"><span>Budget mensile (€, 0 = nessuno)</span><input class="inp" id="s-budget" inputmode="decimal" value="${num2(S.settings.budget || 0)}"></label>
+        <label class="fld"><span>Nome e cognome (per riconoscere i bonifici a te stesso)</span><input class="inp" id="s-name" value="${esc(S.settings.myName || '')}" placeholder="Es. Mario Rossi"></label>
         <label class="fld"><span>Pagamento predefinito</span><select class="inp" id="s-pay">${pm.map(p => `<option value="${p.id}" ${S.settings.defaultPay === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
         <button class="btn primary" data-action="s-save-gen">Salva</button></div>
       <div class="card"><h2>Categorie</h2><ul class="set-list">${S.categories.map(c => `<li data-action="cat-edit" data-id="${c.id}" class="${c.hidden ? 'dim' : ''}">${moveBtns('categories', c.id)}<span>${esc(c.icon)}</span><span class="grow">${esc(c.name)}${c.legacy ? ' <span class="badge">storico</span>' : ''}${c.notExpense ? ' <span class="badge">non è spesa</span>' : ''}${c.budget === false ? ' <span class="badge">fuori budget</span>' : ''}${c.hidden ? ' <span class="badge">nascosta</span>' : ''}</span><span class="chev">›</span></li>`).join('')}</ul>
@@ -1321,7 +1534,7 @@
       case 'settings': openSettings(); break;
       case 's-save-gen': {
         const b = parseAmount($('#s-budget').value);
-        S.settings.budget = isFinite(b) && b >= 0 ? b : 0; S.settings.defaultPay = $('#s-pay').value;
+        S.settings.budget = isFinite(b) && b >= 0 ? b : 0; S.settings.defaultPay = $('#s-pay').value; S.settings.myName = $('#s-name').value.trim();
         save(); render(); toast('Impostazioni salvate'); break;
       }
       case 'cat-edit': editCategory(id); break;
@@ -1332,6 +1545,8 @@
       case 'f-del': if (confirm('Eliminare?')) { sheetCtx.onDelete(); save(); render(); back(); } break;
       case 'balance': editBalance(id, el.dataset.list || 'accounts'); break;
       case 'inc-edit': editIncome(id); break;
+      case 'bank-import': UI.bankAcc = id; bankInput.click(); break;
+      case 'bk-apply': applyBank(); break;
       case 'inc-save': {
         const amount = parseAmount($('#i-amount').value); const date = $('#i-date').value; const group = $('#i-group').value.trim();
         if (!(amount > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !group) { toast('Servono importo, data e sezione'); break; }

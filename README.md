@@ -12,7 +12,8 @@ App Android per le spese giornaliere, i conti correnti e le carte di credito. I 
 - **Anno**: elenco dettagliato con ricerca e filtri, riepilogo mesi × categorie.
 - **Grafici**: torta per categoria, andamento mensile con confronto sull'anno prima.
 - **Conti**: saldi stimati dei conti, carte di credito con addebito il mese dopo.
-- **Impostazioni**: categorie, conti, carte, spese ricorrenti; backup, import ed export Excel.
+- **Impostazioni**: categorie, conti, carte, spese ricorrenti; backup automatico, import ed export Excel.
+- **Quadratura con la banca**: da Conti → Importa movimenti banca si carica il file Excel/CSV dei movimenti; l'app riconosce ciò che è già registrato e propone il resto.
 
 ## Sviluppo
 - Il codice dell'app è in `index.html`, `app.js`, `styles.css` (funziona anche nel browser).
