@@ -531,7 +531,8 @@
   function renderAnno() {
     const y = UI.year;
     let html = `<div class="switcher"><button data-action="a-prev" aria-label="Anno precedente">‹</button><div class="lbl">Spese ${y}</div><button data-action="a-next" aria-label="Anno successivo">›</button></div>
-      <div class="seg"><button class="${UI.aView === 'elenco' ? 'on' : ''}" data-action="a-view" data-v="elenco">Elenco</button><button class="${UI.aView === 'riepilogo' ? 'on' : ''}" data-action="a-view" data-v="riepilogo">Riepilogo</button></div>`;
+      <div class="seg"><button class="${UI.aView === 'elenco' ? 'on' : ''}" data-action="a-view" data-v="elenco">Elenco</button><button class="${UI.aView === 'riepilogo' ? 'on' : ''}" data-action="a-view" data-v="riepilogo">Riepilogo</button><button class="${UI.aView === 'bilancio' ? 'on' : ''}" data-action="a-view" data-v="bilancio">Entrate/Spese</button></div>`;
+    if (UI.aView === 'bilancio') return html + renderBilancio(y);
     if (UI.aView === 'elenco') {
       const pm = payMethods();
       html += `<div class="filters">
@@ -556,6 +557,32 @@
         <div class="small muted">${list.filter(isSpesa).length} spese · media ${eur(tot / monthsWith)} al mese (su ${monthsWith} mesi con spese)</div></div>
         <div class="table-wrap"><table class="grid"><thead><tr><th>Mese</th>${cats.map(c => `<th>${esc(c.icon)}<br>${esc(c.name)}${c.notExpense ? ' (escl.)' : ''}</th>`).join('')}<th>Totale</th></tr></thead><tbody>${rows}</tbody></table></div>`;
     }
+    return html;
+  }
+  function renderBilancio(y) {
+    const t = todayStr(); const inc = (S.incomes || []).filter(i => i.date.startsWith(String(y)));
+    const rows = []; let run = 0;
+    for (let m = 1; m <= 12; m++) {
+      const ym = ymKey(y, m);
+      const e = totalOf(ym); const i = sum(inc.filter(x => x.date.startsWith(ym)));
+      const future = ym > t.slice(0, 7);
+      if (!future || e || i) run = round2(run + i - e);
+      rows.push({ m, e, i, d: round2(i - e), run, future: future && !e && !i });
+    }
+    const E = round2(rows.reduce((a, r) => a + r.e, 0)), I = round2(rows.reduce((a, r) => a + r.i, 0)), Dd = round2(I - E);
+    const byGroup = new Map(); for (const x of inc) byGroup.set(x.group, round2((byGroup.get(x.group) || 0) + x.amount));
+    const sign = v => v > 0 ? 'delta-down' : v < 0 ? 'delta-up' : '';
+    const fmtS = v => (v > 0 ? '+' : v < 0 ? '−' : '') + eur(Math.abs(v));
+    let html = `<div class="card"><div class="muted small">Differenza ${y} (entrate − spese)</div><div class="hero num ${sign(Dd)}">${fmtS(Dd)}</div>
+      <div class="acc-lines"><div><span>Entrate</span><b class="num delta-down">+${eur(I)}</b></div>
+      ${[...byGroup].map(([g, v]) => `<div class="tiny muted" style="padding-left:10px"><span>${esc(g)}</span><span class="num">${eur(v)}</span></div>`).join('')}
+      <div><span>Spese</span><b class="num delta-up">−${eur(E)}</b></div></div>
+      <div class="tiny muted" style="margin-top:6px">Entrate per data di accredito, spese per data della spesa. I giroconti non contano.</div></div>`;
+    html += `<div class="table-wrap"><table class="grid"><thead><tr><th>Mese</th><th>Entrate</th><th>Spese</th><th>Differenza</th><th>Progressivo</th></tr></thead><tbody>
+      ${rows.map(r => `<tr><td>${MESI[r.m - 1]}</td><td class="${r.i ? '' : 'zero'}">${r.i ? num2(r.i) : '–'}</td><td class="${r.e ? '' : 'zero'}">${r.e ? num2(r.e) : '–'}</td>
+        <td class="${r.future ? 'zero' : sign(r.d)}">${r.future ? '–' : (r.d > 0 ? '+' : '') + num2(r.d)}</td><td class="tcol ${r.future ? 'zero' : sign(r.run)}">${r.future ? '–' : num2(r.run)}</td></tr>`).join('')}
+      <tr class="tot"><td>Totale</td><td>${num2(I)}</td><td>${num2(E)}</td><td>${(Dd > 0 ? '+' : '') + num2(Dd)}</td><td></td></tr></tbody></table></div>
+      ${!inc.length ? '<div class="tiny muted" style="margin:8px 4px">Nessuna entrata registrata per quest\'anno: aggiungile da Conti → Entrate.</div>' : ''}`;
     return html;
   }
   function renderAnnoList() {
