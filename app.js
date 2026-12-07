@@ -90,7 +90,7 @@
     try { localStorage.setItem(KEY, JSON.stringify(S)); }
     catch (e) { toast('Errore nel salvataggio: ' + e.message); }
   }
-  function save() { saveRaw(); scheduleAutoBackup(); }
+  function save() { saveRaw(); scheduleAutoBackup(); scheduleArchive(); }
 
   // ---------- automatic backup (Android: Documenti/SpeseSmart) ----------
   const AUTO_DIR = 'SpeseSmart', AUTO_KEEP = 30;
@@ -132,6 +132,73 @@
     } finally { autoRunning = false; }
   }
 
+  // ---------- chiusura dell'anno: Excel + archivio in Documents/SpeseSmart/Archivio ----------
+  const ARCH_DIR = `${AUTO_DIR}/Archivio`;
+  let archTimer = null, archRunning = false;
+  const closedYear = y => !!(S.settings.closedYears || {})[String(y)];
+  const archEnabled = () => NATIVE && !!Fs;
+  function yearItems(y) {
+    const p = String(y);
+    return {
+      expenses: sortExp(S.expenses.filter(e => e.date.startsWith(p))),
+      incomes: (S.incomes || []).filter(i => i.date.startsWith(p)).sort((a, b) => a.date.localeCompare(b.date)),
+    };
+  }
+  function yearHash(y) {
+    const it = yearItems(y);
+    const str = JSON.stringify([it.expenses.map(e => [e.id, e.date, e.amount, e.cat, e.desc, e.pay]), it.incomes.map(i => [i.id, i.date, i.amount, i.group, i.desc, i.month, i.transfer, i.account])]);
+    let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0;
+    return (h >>> 0).toString(36) + ':' + str.length;
+  }
+  // every year before the current one that has data gets closed once
+  function closeYears() {
+    const cy = new Date().getFullYear();
+    const have = new Set([...S.expenses.map(e => +e.date.slice(0, 4)), ...(S.incomes || []).map(i => +i.date.slice(0, 4))]);
+    S.settings.closedYears = S.settings.closedYears || {};
+    const fresh = [...have].filter(y => y < cy && !S.settings.closedYears[y]).sort();
+    for (const y of fresh) S.settings.closedYears[y] = { at: Date.now(), hash: null, savedAt: null, err: null, seen: false };
+    if (fresh.length) saveRaw();
+    return fresh;
+  }
+  function scheduleArchive(delay = 5000) {
+    if (!archEnabled() || !Object.keys(S.settings.closedYears || {}).length) return;
+    clearTimeout(archTimer); archTimer = setTimeout(() => syncArchives(), delay);
+  }
+  // writes the archive of every closed year that is new or changed since the last copy
+  async function syncArchives(force = false) {
+    if (!archEnabled() || archRunning) return null;
+    archRunning = true; let changed = false, ok = true;
+    try {
+      for (const [y, st] of Object.entries(S.settings.closedYears || {})) {
+        const h = yearHash(y);
+        if (!force && st.hash === h && st.savedAt && !st.err) continue;
+        try {
+          const xl = await buildExcel(+y);
+          await Fs.Filesystem.writeFile({ path: `${ARCH_DIR}/SpeseSmart-${y}.xlsx`, data: await blobToBase64(new Blob([xl], { type: XLSX_MIME })), directory: Fs.Directory.Documents, recursive: true });
+          const it = yearItems(y);
+          const arch = {
+            app: 'spesesmart', kind: 'aggiornamento', version: 1, archive: +y, exportedAt: new Date().toISOString(),
+            description: `Archivio ${y} di SpeseSmart: ${it.expenses.length} spese e ${it.incomes.length} entrate. Si aggiungono solo le voci del ${y} che mancano sul telefono, il resto non cambia. Procedere?`,
+            categories: S.categories, accounts: S.accounts.map(a => ({ id: a.id, name: a.name })),
+            cards: S.cards.map(c => ({ id: c.id, name: c.name, account: c.account, debitDay: c.debitDay, color: c.color })),
+            expenses: it.expenses, incomes: it.incomes,
+          };
+          const w = await Fs.Filesystem.writeFile({ path: `${ARCH_DIR}/SpeseSmart-archivio-${y}.json`, data: JSON.stringify(arch), directory: Fs.Directory.Documents, encoding: Fs.Encoding.UTF8, recursive: true });
+          Object.assign(st, { hash: h, savedAt: Date.now(), err: null, uri: w?.uri || null });
+        } catch (e) { st.err = String(e?.message || e); ok = false; }
+        changed = true;
+      }
+    } finally { archRunning = false; }
+    if (changed) { saveRaw(); if (sheet.hidden && (UI.tab === 'home' || UI.tab === 'anno')) render(); else if (sheetCtx?.kind === 'settings') openSettings(); }
+    return ok;
+  }
+  // asks before touching an expense or an income of a closed year
+  function okClosed(dates, what) {
+    const ys = [...new Set(dates.filter(Boolean).map(d => d.slice(0, 4)))].filter(closedYear);
+    if (!ys.length) return true;
+    return confirm(`${what} del ${ys.join(' e del ')}, un anno già chiuso e archiviato. Vuoi continuare? L'archivio del ${ys.join(' e del ')} si aggiornerà da solo.`);
+  }
+
   // ---------- utilities ----------
   const $ = (s, el = document) => el.querySelector(s);
   const pad = n => String(n).padStart(2, '0');
@@ -143,9 +210,16 @@
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
   const round2 = n => Math.round(n * 100) / 100;
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const eur = n => (n || 0).toLocaleString('it-IT', { style: 'currency', currency: 'EUR' });
-  const num2 = n => (n || 0).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const compact = n => n >= 1000 ? (n / 1000).toLocaleString('it-IT', { maximumFractionDigits: 1 }) + 'k' : n >= 100 ? Math.round(n).toLocaleString('it-IT') : num2(n);
+  // 1.234,56 always (Intl it-IT leaves 4-digit numbers without the thousands point)
+  function fmtNum(n, dec = 2) {
+    const v = Number(n) || 0;
+    const [i, d] = Math.abs(v).toFixed(dec).split('.');
+    const neg = v < 0 && /[1-9]/.test(i + (d || ''));
+    return (neg ? '-' : '') + i.replace(/\B(?=(\d{3})+(?!\d))/g, '.') + (dec ? ',' + d : '');
+  }
+  const num2 = n => fmtNum(n, 2);
+  const eur = n => num2(n) + '\u00a0€';
+  const axisNum = n => Number.isInteger(round2(n)) ? fmtNum(n, 0) : num2(n);
   const fmtDate = s => `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}`;
   const fmtDay = s => { const d = new Date(s + 'T12:00'); return `${DOW_FULL[d.getDay()]} ${d.getDate()} ${MESI[d.getMonth()].toLowerCase()}`; };
   function parseAmount(v) {
@@ -378,7 +452,7 @@
   const now = new Date();
   const UI = {
     tab: 'home', y: now.getFullYear(), m: now.getMonth() + 1, day: null, mView: 'cal',
-    year: now.getFullYear(), aView: 'elenco', q: '', fCat: '', fPay: '', fMonth: '',
+    year: now.getFullYear(), eY: now.getFullYear(), aView: 'elenco', q: '', fCat: '', fPay: '', fMonth: '',
     gMode: 'mese', gY: now.getFullYear(), gM: now.getMonth() + 1, gSel: null, notice: null,
   };
   const view = $('#view');
@@ -412,6 +486,19 @@
     const proj = round2(monthTot / d * daysIn(y, m));
     let html = '';
     if (UI.notice) { html += `<div class="banner"><b>Spese automatiche aggiunte</b>${UI.notice}</div>`; }
+    {
+      const cyd = Object.entries(S.settings.closedYears || {}).sort((a, b) => a[0].localeCompare(b[0]));
+      const errY = cyd.filter(([, st]) => st.err), newY = cyd.filter(([, st]) => !st.seen).map(([y]) => y);
+      if (errY.length && archEnabled()) {
+        html += `<div class="banner warn"><b>Archivio del ${errY.map(x => x[0]).join(' e del ')} non salvato</b>${esc(errY[0][1].err)}
+          <div class="btn-row"><button class="btn" data-action="arch-now">Riprova</button>${errY.map(([y]) => `<button class="btn" data-action="excel-y" data-id="${y}">Excel ${y}</button>`).join('')}</div></div>`;
+      } else if (newY.length) {
+        const ys = newY.join(' e il '); const saved = newY.every(y => S.settings.closedYears[y].savedAt);
+        html += `<div class="banner"><b>Il ${ys} è chiuso</b>${archEnabled() ? (saved ? `Ho salvato l'Excel e l'archivio del ${ys} nella cartella <span style="font-weight:600">Documents/SpeseSmart/Archivio</span>.` : `Sto salvando l'Excel e l'archivio del ${ys} nella cartella Documents/SpeseSmart/Archivio…`) : `Scarica l'Excel del ${ys} per conservarlo.`}
+          I dati restano nell'app: li trovi in Mese, Anno e Grafici con la freccia ‹. Se modifichi qualcosa del ${ys}, l'app ti chiede conferma${archEnabled() ? ' e aggiorna l\'archivio da sola' : ''}.
+          <div class="btn-row">${!archEnabled() ? newY.map(y => `<button class="btn" data-action="excel-y" data-id="${y}">Excel ${y}</button>`).join('') : ''}<button class="btn primary" data-action="year-ok">Ok</button></div></div>`;
+      }
+    }
     if (!S.expenses.length) {
       html += `<div class="banner"><b>Benvenuto in SpeseSmart</b>Importa il file dei dati iniziali (spese 2026, conti, carte e abbonamenti) oppure inizia ad aggiungere spese con il tasto +.
         <div class="btn-row"><button class="btn primary" data-action="import">Importa dati iniziali</button></div></div>`;
@@ -492,7 +579,7 @@
         const a = v > 0 && max > 0 ? (0.1 + 0.45 * Math.pow(v / max, 0.55)).toFixed(2) : 0;
         const cls = ['d', wd === 0 || wd === 6 ? 'we' : '', ds === t ? 'today' : '', UI.day === d ? 'sel' : '', ds > t ? 'future' : ''].join(' ');
         cells += `<button class="${cls}" data-action="day" data-d="${d}" style="${a ? `background:rgba(var(--heat),${a})` : ''}" aria-label="${d} ${MESI[m - 1]}: ${eur(v)}">
-          <span class="n">${d}</span><span class="v">${v ? compact(v) : ''}</span></button>`;
+          <span class="n">${d}</span><span class="v${num2(v).length > 8 ? ' l9' : num2(v).length > 6 ? ' l8' : ''}">${v ? num2(v) : ''}</span></button>`;
       }
       html += `<div class="card"><div class="cal">${cells}</div>
         <div class="heat-note"><i style="background:rgba(var(--heat),.12)"></i>poco <i style="background:rgba(var(--heat),.55)"></i>tanto · tocca un giorno per il dettaglio</div></div>`;
@@ -532,7 +619,7 @@
   function renderAnno() {
     const y = UI.year;
     let html = `<div class="switcher"><button data-action="a-prev" aria-label="Anno precedente">‹</button><div class="lbl">Spese ${y}</div><button data-action="a-next" aria-label="Anno successivo">›</button></div>
-      <div class="seg"><button class="${UI.aView === 'elenco' ? 'on' : ''}" data-action="a-view" data-v="elenco">Elenco</button><button class="${UI.aView === 'riepilogo' ? 'on' : ''}" data-action="a-view" data-v="riepilogo">Riepilogo</button><button class="${UI.aView === 'bilancio' ? 'on' : ''}" data-action="a-view" data-v="bilancio">Entrate/Spese</button></div>`;
+      <div class="seg"><button class="${UI.aView === 'elenco' ? 'on' : ''}" data-action="a-view" data-v="elenco">Elenco</button><button class="${UI.aView === 'riepilogo' ? 'on' : ''}" data-action="a-view" data-v="riepilogo">Riepilogo</button><button class="${UI.aView === 'bilancio' ? 'on' : ''}" data-action="a-view" data-v="bilancio">Entrate/Spese</button></div>${closedYear(y) ? `<div class="tiny muted" style="margin:-4px 4px 10px">🔒 Anno chiuso${S.settings.closedYears[y].savedAt ? ` · archiviato il ${fmtDate(ymd(new Date(S.settings.closedYears[y].savedAt)))} in Documents/SpeseSmart/Archivio` : ''}</div>` : ''}`;
     if (UI.aView === 'bilancio') return html + renderBilancio(y);
     if (UI.aView === 'elenco') {
       const pm = payMethods();
@@ -706,7 +793,7 @@
     let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Spese mensili ${y}"><g class="axis">`;
     for (let k = 0; k <= 4; k++) {
       const yy = T + ph - ph * k / 4;
-      s += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/><text x="${L - 4}" y="${yy + 3}" text-anchor="end">${compact(max * k / 4)}</text>`;
+      s += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/><text x="${L - 4}" y="${yy + 3}" text-anchor="end">${axisNum(max * k / 4)}</text>`;
     }
     MESI_B.forEach((n, i) => { s += `<text x="${L + gw * i + gw / 2}" y="${H - 6}" text-anchor="middle">${n[0]}</text>`; });
     s += '</g>';
@@ -836,16 +923,23 @@
   // ---------- ENTRATE ----------
   function incomeLabel(i) { return i.month ? `${MESI[+i.month.slice(5) - 1]} ${i.month.slice(0, 4)}` : (i.desc || i.group); }
   function renderEntrate() {
-    const inc = S.incomes || []; const y = new Date().getFullYear();
+    const all = S.incomes || []; const y = UI.eY;
+    const inc = all.filter(i => i.date.startsWith(String(y)));
     const groups = new Map();
     for (const i of inc.slice().sort((a, b) => b.date.localeCompare(a.date))) { if (!groups.has(i.group)) groups.set(i.group, []); groups.get(i.group).push(i); }
-    let html = `<h2 style="font-size:15px;margin:16px 4px 8px">Entrate</h2>`;
-    if (!inc.length) html += `<div class="card"><div class="empty">Nessuna entrata registrata</div></div>`;
+    const totY = sum(inc.filter(i => !i.transfer));
+    let html = `<div class="row between" style="margin:16px 4px 8px"><h2 style="font-size:15px;margin:0">Entrate ${y}</h2>
+      <div class="switcher mini"><button data-action="e-prev" aria-label="Anno precedente">‹</button><div class="lbl">${y}</div><button data-action="e-next" aria-label="Anno successivo">›</button></div></div>`;
+    if (inc.length) html += `<div class="card"><div class="row between"><span>Totale entrate ${y}</span><b class="num delta-down">+${eur(totY)}</b></div>${closedYear(y) ? `<div class="tiny muted" style="margin-top:4px">🔒 Anno chiuso e archiviato</div>` : ''}</div>`;
+    else {
+      const other = [...new Set(all.map(i => +i.date.slice(0, 4)))].filter(k => k !== y).sort((a, b) => b - a);
+      html += `<div class="card"><div class="empty">Nessuna entrata nel ${y}${other.length ? `<div class="tiny muted" style="margin-top:6px">Ci sono entrate nel ${other.join(', ')}: usa le frecce per vederle.</div>` : ''}</div></div>`;
+    }
     for (const [g, list] of groups) {
-      const tot = sum(list); const totY = sum(list.filter(i => i.date.startsWith(String(y))));
+      const tot = sum(list);
       const monthly = list.some(i => i.month); const tr = list.every(i => i.transfer);
       html += `<div class="card${tr ? ' dim' : ''}"><div class="row between"><h2 style="margin:0">${esc(g)}${tr ? ' <span class="badge">giroconti, non sono entrate</span>' : ''}</h2><b class="num">${eur(tot)}</b></div>
-        <div class="small muted" style="margin:2px 0 6px">${list.length} ${list.length === 1 ? 'accredito' : 'accrediti'}${monthly ? ` · media ${eur(tot / list.length)} al mese` : ''}${totY !== tot ? ` · nel ${y}: ${eur(totY)}` : ''}</div>
+        <div class="small muted" style="margin:2px 0 6px">${list.length} ${list.length === 1 ? 'accredito' : 'accrediti'}${monthly ? ` · media ${eur(tot / list.length)} al mese` : ''}</div>
         <ul class="list">${list.map(i => `<li class="item" data-action="inc-edit" data-id="${i.id}"><div class="ico">💶</div><div class="grow"><div class="t">${esc(incomeLabel(i))}</div>
           <div class="s">Accreditato il ${fmtDate(i.date)}${i.account ? ' su ' + esc(S.accounts.find(a => a.id === i.account)?.name || '') : ''}${i.month && i.desc ? ' · ' + esc(i.desc) : ''}</div></div><div class="a delta-down">+${eur(i.amount)}</div></li>`).join('')}</ul></div>`;
     }
@@ -1131,6 +1225,7 @@
     const date = $('#e-date').value;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { toast('Data non valida'); return; }
     const desc = $('#e-desc').value.trim();
+    if (!okClosed([date, ctx.isNew ? null : S.expenses.find(x => x.id === d.id)?.date], ctx.isNew ? 'Stai aggiungendo una spesa' : 'Questa spesa è')) return;
     if (ctx.isNew) {
       const e = { id: d.id, date, amount, cat: d.cat, desc, pay: d.pay, ts: Date.now() };
       if (ctx.recKey) { e.rec = ctx.recId; e.manual = true; S.generated[ctx.recKey] = e.id; }
@@ -1144,6 +1239,7 @@
   }
   function deleteExpense(id) {
     const idx = S.expenses.findIndex(x => x.id === id); if (idx < 0) return;
+    if (!okClosed([S.expenses[idx].date], 'Stai eliminando una spesa')) return;
     const [e] = S.expenses.splice(idx, 1); save(); closeSheet(); render();
     toast('Spesa eliminata', 'Annulla', () => { S.expenses.push(e); save(); render(); });
   }
@@ -1177,6 +1273,10 @@
         ${S.settings.autoBackupUri ? `<div class="tiny muted" style="margin-top:4px;word-break:break-all">Percorso: ${esc(decodeURIComponent(S.settings.autoBackupUri.replace(/^file:\/\//, '')))}</div>` : ''}
         <div class="btn-row"><button class="btn" data-action="auto-now">Salva una copia adesso</button>${S.settings.autoBackupUri ? '<button class="btn" data-action="auto-share">Condividi l\'ultima copia</button>' : ''}</div>
         <div class="tiny muted" style="margin-top:8px">La copia resta sul telefono: per averla anche fuori, ogni tanto usa "Backup (.json)" e salvalo su Drive.</div></div>` : ''}
+      ${Object.keys(S.settings.closedYears || {}).length ? `<div class="card"><h2>Anni chiusi</h2>
+        <div class="small muted">Il 1° gennaio l'anno prima si chiude da solo: ${archEnabled() ? 'l\'app salva l\'Excel e l\'archivio nella cartella <b>Documents/SpeseSmart/Archivio</b> e li aggiorna se correggi qualcosa. ' : ''}I dati restano consultabili nell'app e le modifiche chiedono conferma. Per ripristinare un anno: Importa → il file SpeseSmart-archivio dell'anno (aggiunge solo le voci che mancano).</div>
+        <ul class="set-list">${Object.entries(S.settings.closedYears).sort((a, b) => b[0].localeCompare(a[0])).map(([y, st]) => `<li><span>🔒</span><span class="grow">${y}<div class="tiny muted">chiuso il ${fmtDate(ymd(new Date(st.at)))}${st.err ? ` · <span class="neg">archivio non salvato: ${esc(st.err)}</span>` : st.savedAt ? ` · archivio aggiornato il ${fmtDate(ymd(new Date(st.savedAt)))}` : archEnabled() ? ' · archivio in preparazione' : ''}</div></span><button class="btn" data-action="excel-y" data-id="${y}">Excel</button></li>`).join('')}</ul>
+        ${archEnabled() ? '<div class="btn-row"><button class="btn" data-action="arch-now">Salva di nuovo l\'archivio</button></div>' : ''}</div>` : ''}
       <div class="card"><h2>Dati e backup</h2>
         <div class="small muted">${S.expenses.length} spese salvate su questo telefono · memoria persistente: ${persisted}${S.settings.lastBackup ? ` · ultimo backup ${fmtDate(ymd(new Date(S.settings.lastBackup)))}` : ''}</div>
         <div class="btn-row"><button class="btn primary" data-action="backup">Backup (.json)</button><button class="btn" data-action="import">Importa</button></div>
@@ -1390,9 +1490,23 @@
       document.head.appendChild(s);
     });
   }
+  // amounts as 1.234,56 in Excel too (the format follows the phone/PC language)
+  function moneyFmt(XLSX, ws, skipCols) {
+    for (const k in ws) {
+      if (k[0] === '!') continue;
+      const c = ws[k]; const col = XLSX.utils.decode_cell(k).c;
+      if (skipCols.includes(col)) continue;
+      if (c.t === 'n' || c.f) c.z = '#,##0.00';
+    }
+  }
   async function exportExcel(y) {
-    let XLSX;
-    try { XLSX = await loadXlsx(); } catch (e) { toast(e.message); return; }
+    let out;
+    try { out = await buildExcel(y); } catch (e) { toast(e.message); return; }
+    await shareOrDownload(new Blob([out], { type: XLSX_MIME }), `SpeseSmart-${y}.xlsx`, `Spese ${y}`);
+  }
+  const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  async function buildExcel(y) {
+    const XLSX = await loadXlsx();
     const wb = XLSX.utils.book_new();
     const yl = sortExp(byPrefix(String(y)));
     const cats = sheetCats(yl);
@@ -1408,14 +1522,14 @@
         aoa.push([d, ...cats.map(c => cell[`${d}|${c.id}`] || 0), { f, t: 'n' }]);
       }
       aoa.push(['Totale', ...cats.map((c, i) => ({ f: `SUM(${colL(i + 1)}2:${colL(i + 1)}${nd + 1})`, t: 'n' })), { f: `SUM(${colL(lastCat + 1)}2:${colL(lastCat + 1)}${nd + 1})`, t: 'n' }]);
-      const ws = XLSX.utils.aoa_to_sheet(aoa);
+      const ws = XLSX.utils.aoa_to_sheet(aoa); moneyFmt(XLSX, ws, [0]);
       ws['!cols'] = [{ wch: 8 }, ...cats.map(() => ({ wch: 12 })), { wch: 11 }];
       XLSX.utils.book_append_sheet(wb, ws, `${MESI[m - 1]} ${y}`);
     }
     const list = [['Data', 'Spesa', 'Tipo spesa', 'Categoria', 'Pagamento', 'Ricorrente']];
     for (const e of yl) list.push([new Date(e.date + 'T12:00'), e.amount, e.desc || '', catName(e.cat), payName(e.pay), e.rec ? 'sì' : '']);
     const wsl = XLSX.utils.aoa_to_sheet(list, { cellDates: true });
-    for (let r = 2; r <= list.length; r++) { const c = wsl['A' + r]; if (c) c.z = 'dd/mm/yyyy'; }
+    for (let r = 2; r <= list.length; r++) { const c = wsl['A' + r]; if (c) c.z = 'dd/mm/yyyy'; const a = wsl['B' + r]; if (a) a.z = '#,##0.00'; }
     wsl['!cols'] = [{ wch: 11 }, { wch: 10 }, { wch: 26 }, { wch: 22 }, { wch: 14 }, { wch: 10 }];
     XLSX.utils.book_append_sheet(wb, wsl, `Spese ${y}`);
     const sum12 = [['Mese', ...cats.map(c => c.name + (c.notExpense ? ' (escl.)' : '')), 'Totale']];
@@ -1423,19 +1537,18 @@
       const ml = yl.filter(e => +e.date.slice(5, 7) === m); const ct = Object.fromEntries(catTotals(ml).map(x => [x.cat, x.v]));
       sum12.push([MESI[m - 1], ...cats.map(c => ct[c.id] || 0), sum(ml.filter(isSpesa))]);
     }
-    const wss = XLSX.utils.aoa_to_sheet(sum12); wss['!cols'] = [{ wch: 11 }, ...cats.map(() => ({ wch: 12 })), { wch: 11 }];
+    const wss = XLSX.utils.aoa_to_sheet(sum12); moneyFmt(XLSX, wss, [0]); wss['!cols'] = [{ wch: 11 }, ...cats.map(() => ({ wch: 12 })), { wch: 11 }];
     XLSX.utils.book_append_sheet(wb, wss, 'Riepilogo');
     const inc = (S.incomes || []).filter(i => i.date.startsWith(String(y))).sort((a, b) => a.date.localeCompare(b.date));
     if (inc.length) {
       const rows = [['Sezione', 'Mese di riferimento', 'Data accredito', 'Importo', 'Descrizione', 'Conto', 'Giroconto']];
       for (const i of inc) rows.push([i.group, i.month ? incomeLabel(i) : '', new Date(i.date + 'T12:00'), i.amount, i.desc || '', S.accounts.find(a => a.id === i.account)?.name || '', i.transfer ? 'sì' : '']);
       const wsi = XLSX.utils.aoa_to_sheet(rows, { cellDates: true });
-      for (let r = 2; r <= rows.length; r++) { const c = wsi['C' + r]; if (c) c.z = 'dd/mm/yyyy'; }
+      for (let r = 2; r <= rows.length; r++) { const c = wsi['C' + r]; if (c) c.z = 'dd/mm/yyyy'; const a = wsi['D' + r]; if (a) a.z = '#,##0.00'; }
       wsi['!cols'] = [{ wch: 22 }, { wch: 16 }, { wch: 13 }, { wch: 11 }, { wch: 28 }, { wch: 12 }];
       XLSX.utils.book_append_sheet(wb, wsi, `Entrate ${y}`);
     }
-    const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
-    await shareOrDownload(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `SpeseSmart-${y}.xlsx`, `Spese ${y}`);
+    return XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
   }
   const fileInput = $('#file-input');
   fileInput.addEventListener('change', async () => {
@@ -1454,13 +1567,13 @@
     if (mode === 'replace') { S = normalize(o); }
     else {
       const n = normalize(o);
-      const ids = new Set(S.expenses.map(e => e.id)); let k = 0;
+      const ids = new Set(S.expenses.map(e => e.id)); let k = 0, kIn = 0;
       for (const e of n.expenses) if (!ids.has(e.id)) { S.expenses.push(e); k++; }
       // only lists the file really contains (normalize fills the others with defaults)
       for (const key of ['categories', 'accounts', 'cards', 'recurring', 'funds', 'incomes']) {
         if (!Array.isArray(o[key])) continue;
         const have = new Set(S[key].map(x => x.id));
-        for (const x of n[key]) if (!have.has(x.id)) S[key].push(x);
+        for (const x of n[key]) if (!have.has(x.id)) { S[key].push(x); if (key === 'incomes') kIn++; }
       }
       Object.assign(S.generated, o.generated || {});
       // corrections shipped with an update file
@@ -1468,9 +1581,9 @@
       for (const [id, v] of Object.entries(pt.recurring || {})) { const r = S.recurring.find(x => x.id === id); if (r) { Object.assign(r, v); changed++; } }
       for (const [id, v] of Object.entries(pt.expenses || {})) { const e = S.expenses.find(x => x.id === id); if (e) { Object.assign(e, v); changed++; } }
       if (Array.isArray(pt.deleteExpenses)) { const del = new Set(pt.deleteExpenses); const before = S.expenses.length; S.expenses = S.expenses.filter(e => !del.has(e.id)); removed = before - S.expenses.length; }
-      toast(`Aggiunte ${k} spese${changed ? `, ${changed} correzioni` : ''}${removed ? `, ${removed} eliminate` : ''}`, null, null, 7000);
+      toast(`Aggiunte ${k} spese${kIn ? ` e ${kIn} entrate` : ''}${changed ? `, ${changed} correzioni` : ''}${removed ? `, ${removed} eliminate` : ''}`, null, null, 7000);
     }
-    runRecurring(); save(); closeSheet(); render();
+    runRecurring(); closeYears(); save(); closeSheet(); render();
     if (mode === 'replace') toast(`Importate ${S.expenses.length} spese`);
   }
 
@@ -1521,6 +1634,8 @@
       case 'm-next': [UI.y, UI.m] = addMonth(UI.y, UI.m, 1); UI.day = null; render(); break;
       case 'm-view': UI.mView = el.dataset.v; render(); break;
       case 'day': UI.day = UI.day === +el.dataset.d ? null : +el.dataset.d; render(); break;
+      case 'e-prev': UI.eY--; render(); break;
+      case 'e-next': UI.eY++; render(); break;
       case 'a-prev': UI.year--; render(); break;
       case 'a-next': UI.year++; render(); break;
       case 'a-view': UI.aView = el.dataset.v; render(); break;
@@ -1552,10 +1667,11 @@
         if (!(amount > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !group) { toast('Servono importo, data e sezione'); break; }
         const vals = { amount, date, group, month: $('#i-month').value || null, desc: $('#i-desc').value.trim(), account: $('#i-acc').value, transfer: $('#i-tr').checked };
         S.incomes = S.incomes || [];
+        if (!okClosed([date, id ? S.incomes.find(x => x.id === id)?.date : null], id ? 'Questa entrata è' : 'Stai aggiungendo un\'entrata')) break;
         if (id) Object.assign(S.incomes.find(x => x.id === id), vals); else S.incomes.push({ id: 'in-' + uid(), ts: Date.now(), ...vals });
         save(); closeSheet(); render(); toast('Entrata salvata'); break;
       }
-      case 'inc-del': if (confirm('Eliminare questa entrata?')) { S.incomes = S.incomes.filter(x => x.id !== id); save(); closeSheet(); render(); } break;
+      case 'inc-del': if (closedYear((S.incomes.find(x => x.id === id)?.date || '').slice(0, 4)) ? okClosed([S.incomes.find(x => x.id === id).date], 'Stai eliminando un\'entrata') : confirm('Eliminare questa entrata?')) { S.incomes = S.incomes.filter(x => x.id !== id); save(); closeSheet(); render(); } break;
       case 'fund-edit': editFund(id); break;
       case 'bal-del': {
         const list = el.dataset.list || 'accounts';
@@ -1611,6 +1727,9 @@
       case 'imp-replace': if (confirm('Sostituire tutti i dati del telefono con quelli del file?')) doImport(sheetCtx.data, 'replace'); break;
       case 'imp-merge': doImport(sheetCtx.data, 'merge'); break;
       case 'excel': exportExcel(+$('#s-xyear').value); break;
+      case 'excel-y': exportExcel(+id); break;
+      case 'arch-now': syncArchives(true).then(ok => { toast(ok ? 'Archivio salvato in Documents/SpeseSmart/Archivio' : ok === false ? 'Archivio non salvato: riprova più tardi' : 'Salvataggio già in corso'); render(); if (sheetCtx?.kind === 'settings') openSettings(); }); break;
+      case 'year-ok': for (const st of Object.values(S.settings.closedYears || {})) st.seen = true; saveRaw(); render(); break;
       case 'wipe':
         if (confirm('Cancellare TUTTI i dati? Fai prima un backup.') && confirm('Confermi? Non si può annullare.')) { S = defaultState(); save(); closeSheet(); render(); toast('Dati cancellati'); }
         break;
@@ -1634,13 +1753,17 @@
 
   // ---------- start ----------
   load();
+  closeYears();
   if (autoEnabled() && (!S.settings.autoBackupAt || ymd(new Date(S.settings.autoBackupAt)) !== todayStr())) scheduleAutoBackup(1500);
   if (NATIVE && AppP) AppP.addListener('pause', () => { if (autoTimer) { clearTimeout(autoTimer); autoBackup(); } });
   const added = runRecurring();
   if (added.length) UI.notice = added.map(e => `${esc(e.desc)} ${eur(e.amount)}`).join(' · ');
+  scheduleArchive(2500);
   render();
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') { const a2 = runRecurring(); if (a2.length) { UI.notice = a2.map(e => `${esc(e.desc)} ${eur(e.amount)}`).join(' · '); } if (sheet.hidden) render(); }
+    if (document.visibilityState === 'visible') {
+      if (closeYears().length) { const n = new Date(); Object.assign(UI, { y: n.getFullYear(), m: n.getMonth() + 1, day: null, year: n.getFullYear(), eY: n.getFullYear(), gY: n.getFullYear(), gM: n.getMonth() + 1 }); scheduleArchive(1500); }
+      const a2 = runRecurring(); if (a2.length) { UI.notice = a2.map(e => `${esc(e.desc)} ${eur(e.amount)}`).join(' · '); } if (sheet.hidden) render(); }
   });
   if (navigator.storage?.persist) navigator.storage.persist().then(p => { UI.persisted = p; }).catch(() => {});
   if (NATIVE && AppP) {

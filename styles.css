@@ -338,3 +338,8 @@ label.fld > span { display: block; font-size: 13px; color: var(--text-2); margin
 .mv { display: inline-flex; flex-direction: column; margin-right: -4px; }
 .mv .icon-btn { width: 28px; height: 20px; border-radius: 6px; font-size: 10px; color: var(--text-3); }
 .sec-t { font-size: 13px; color: var(--text-2); font-weight: 600; margin: 14px 0 6px; }
+.cal .d .v.l8 { font-size: 9.5px; letter-spacing: -0.04em; }
+.cal .d .v.l9 { font-size: 8.5px; letter-spacing: -0.05em; }
+.switcher.mini { margin: 0; gap: 6px; }
+.switcher.mini .lbl { font-size: 14px; min-width: 40px; text-align: center; }
+.switcher.mini button { width: 32px; height: 32px; font-size: 17px; border-radius: 10px; }
