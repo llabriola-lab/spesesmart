@@ -560,7 +560,11 @@
     return html;
   }
   function renderBilancio(y) {
-    const t = todayStr(); const inc = (S.incomes || []).filter(i => i.date.startsWith(String(y)));
+    const t = todayStr(); const allInc = (S.incomes || []).filter(i => i.date.startsWith(String(y)));
+    const inc = allInc.filter(i => !i.transfer);
+    const trIn = sum(allInc.filter(i => i.transfer));
+    const trOut = sum(byPrefix(String(y)).filter(e => catOf(e.cat)?.notExpense));
+    const trNet = round2(trIn - trOut);
     const rows = []; let run = 0;
     for (let m = 1; m <= 12; m++) {
       const ym = ymKey(y, m);
@@ -577,7 +581,10 @@
       <div class="acc-lines"><div><span>Entrate</span><b class="num delta-down">+${eur(I)}</b></div>
       ${[...byGroup].map(([g, v]) => `<div class="tiny muted" style="padding-left:10px"><span>${esc(g)}</span><span class="num">${eur(v)}</span></div>`).join('')}
       <div><span>Spese</span><b class="num delta-up">−${eur(E)}</b></div></div>
-      <div class="tiny muted" style="margin-top:6px">Entrate per data di accredito, spese per data della spesa. I giroconti non contano.</div></div>`;
+      <div class="tiny muted" style="margin-top:6px">Entrate per data di accredito, spese per data della spesa. I giroconti non contano.</div></div>
+      ${trIn || trOut ? `<div class="card"><div class="row between"><b>Giroconti netti tra i conti</b><b class="num ${sign(trNet)}">${fmtS(trNet)}</b></div>
+        <div class="acc-lines"><div><span>Arrivati dagli altri conti</span><span class="num">+${eur(trIn)}</span></div><div><span>Mandati agli altri conti</span><span class="num">−${eur(trOut)}</span></div></div>
+        <div class="tiny muted" style="margin-top:6px">Soldi tuoi spostati tra i conti: non sono entrate né spese. ${trNet > 0 ? 'Il saldo positivo è la parte di spese coperta con i risparmi degli altri conti.' : ''}</div></div>` : ''}`;
     html += `<div class="table-wrap"><table class="grid"><thead><tr><th>Mese</th><th>Entrate</th><th>Spese</th><th>Differenza</th><th>Progressivo</th></tr></thead><tbody>
       ${rows.map(r => `<tr><td>${MESI[r.m - 1]}</td><td class="${r.i ? '' : 'zero'}">${r.i ? num2(r.i) : '–'}</td><td class="${r.e ? '' : 'zero'}">${r.e ? num2(r.e) : '–'}</td>
         <td class="${r.future ? 'zero' : sign(r.d)}">${r.future ? '–' : (r.d > 0 ? '+' : '') + num2(r.d)}</td><td class="tcol ${r.future ? 'zero' : sign(r.run)}">${r.future ? '–' : num2(r.run)}</td></tr>`).join('')}
@@ -833,8 +840,8 @@
     if (!inc.length) html += `<div class="card"><div class="empty">Nessuna entrata registrata</div></div>`;
     for (const [g, list] of groups) {
       const tot = sum(list); const totY = sum(list.filter(i => i.date.startsWith(String(y))));
-      const monthly = list.some(i => i.month);
-      html += `<div class="card"><div class="row between"><h2 style="margin:0">${esc(g)}</h2><b class="num">${eur(tot)}</b></div>
+      const monthly = list.some(i => i.month); const tr = list.every(i => i.transfer);
+      html += `<div class="card${tr ? ' dim' : ''}"><div class="row between"><h2 style="margin:0">${esc(g)}${tr ? ' <span class="badge">giroconti, non sono entrate</span>' : ''}</h2><b class="num">${eur(tot)}</b></div>
         <div class="small muted" style="margin:2px 0 6px">${list.length} ${list.length === 1 ? 'accredito' : 'accrediti'}${monthly ? ` · media ${eur(tot / list.length)} al mese` : ''}${totY !== tot ? ` · nel ${y}: ${eur(totY)}` : ''}</div>
         <ul class="list">${list.map(i => `<li class="item" data-action="inc-edit" data-id="${i.id}"><div class="ico">💶</div><div class="grow"><div class="t">${esc(incomeLabel(i))}</div>
           <div class="s">Accreditato il ${fmtDate(i.date)}${i.account ? ' su ' + esc(S.accounts.find(a => a.id === i.account)?.name || '') : ''}${i.month && i.desc ? ' · ' + esc(i.desc) : ''}</div></div><div class="a delta-down">+${eur(i.amount)}</div></li>`).join('')}</ul></div>`;
@@ -853,6 +860,7 @@
       <label class="fld"><span>Mese di riferimento (per gli stipendi, altrimenti vuoto)</span><input class="inp" id="i-month" type="month" value="${i.month || ''}"></label>
       <label class="fld"><span>Descrizione o nota</span><input class="inp" id="i-desc" value="${esc(i.desc || '')}"></label>
       <label class="fld"><span>Data di accredito</span><input class="inp" type="date" id="i-date" value="${i.date}"></label>
+      <label class="check"><input type="checkbox" id="i-tr" ${i.transfer ? 'checked' : ''}> È un giroconto da un altro mio conto (non è un'entrata)</label>
       <label class="fld"><span>Accreditato su</span><select class="inp" id="i-acc">${S.accounts.map(a => `<option value="${a.id}" ${i.account === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
       <div class="sheet-actions">${id ? '<button class="btn danger" data-action="inc-del" data-id="' + id + '">Elimina</button>' : ''}<button class="btn primary" data-action="inc-save" data-id="${id || ''}">Salva</button></div>`, { kind: 'income' });
   }
@@ -1206,8 +1214,8 @@
     XLSX.utils.book_append_sheet(wb, wss, 'Riepilogo');
     const inc = (S.incomes || []).filter(i => i.date.startsWith(String(y))).sort((a, b) => a.date.localeCompare(b.date));
     if (inc.length) {
-      const rows = [['Sezione', 'Mese di riferimento', 'Data accredito', 'Importo', 'Descrizione', 'Conto']];
-      for (const i of inc) rows.push([i.group, i.month ? incomeLabel(i) : '', new Date(i.date + 'T12:00'), i.amount, i.desc || '', S.accounts.find(a => a.id === i.account)?.name || '']);
+      const rows = [['Sezione', 'Mese di riferimento', 'Data accredito', 'Importo', 'Descrizione', 'Conto', 'Giroconto']];
+      for (const i of inc) rows.push([i.group, i.month ? incomeLabel(i) : '', new Date(i.date + 'T12:00'), i.amount, i.desc || '', S.accounts.find(a => a.id === i.account)?.name || '', i.transfer ? 'sì' : '']);
       const wsi = XLSX.utils.aoa_to_sheet(rows, { cellDates: true });
       for (let r = 2; r <= rows.length; r++) { const c = wsi['C' + r]; if (c) c.z = 'dd/mm/yyyy'; }
       wsi['!cols'] = [{ wch: 22 }, { wch: 16 }, { wch: 13 }, { wch: 11 }, { wch: 28 }, { wch: 12 }];
@@ -1327,7 +1335,7 @@
       case 'inc-save': {
         const amount = parseAmount($('#i-amount').value); const date = $('#i-date').value; const group = $('#i-group').value.trim();
         if (!(amount > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !group) { toast('Servono importo, data e sezione'); break; }
-        const vals = { amount, date, group, month: $('#i-month').value || null, desc: $('#i-desc').value.trim(), account: $('#i-acc').value };
+        const vals = { amount, date, group, month: $('#i-month').value || null, desc: $('#i-desc').value.trim(), account: $('#i-acc').value, transfer: $('#i-tr').checked };
         S.incomes = S.incomes || [];
         if (id) Object.assign(S.incomes.find(x => x.id === id), vals); else S.incomes.push({ id: 'in-' + uid(), ts: Date.now(), ...vals });
         save(); closeSheet(); render(); toast('Entrata salvata'); break;
