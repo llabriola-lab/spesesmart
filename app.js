@@ -48,6 +48,7 @@
         { id: 'carta1', name: 'Carta 1', account: 'conto1', debitDay: 15, statements: {} },
         { id: 'carta2', name: 'Carta 2', account: 'conto1', debitDay: 15, statements: {} },
       ],
+      incomes: [],
       funds: [
         { id: 'fp1', name: 'Fondo pensione 1', balances: [] },
         { id: 'fp2', name: 'Fondo pensione 2', balances: [] },
@@ -68,6 +69,7 @@
     s.accounts = (o.accounts && o.accounts.length ? o.accounts : d.accounts).map(a => ({ balances: [], ...a }));
     s.cards = (o.cards || d.cards).map(c => ({ statements: {}, debitDay: 15, ...c }));
     s.funds = (o.funds || d.funds).map(f => ({ balances: [], ...f }));
+    s.incomes = (o.incomes || []).filter(i => i && /^\d{4}-\d{2}-\d{2}$/.test(i.date) && isFinite(i.amount)).map(i => ({ ts: Date.parse(i.date), group: 'Entrate', ...i, amount: Math.round(Number(i.amount) * 100) / 100 }));
     s.recurring = (o.recurring || []).map(r => ({ freq: 'mensile', active: true, ...r }));
     s.generated = o.generated || {};
     s.expenses = (o.expenses || []).filter(e => e && /^\d{4}-\d{2}-\d{2}$/.test(e.date) && isFinite(e.amount))
@@ -321,6 +323,7 @@
     const r = { last, after: 0, debitsPast: 0, pendingCards: [], pendingRec: [], stimato: null, fineMese: null };
     if (!last) return r;
     r.after = sum(S.expenses.filter(e => e.pay === acc.id && isSpesa(e) && (e.rec && !e.manual ? e.date > last.date : (e.ts || 0) > last.ts)));
+    r.inAfter = sum((S.incomes || []).filter(i => i.account === acc.id && (i.ts || 0) > last.ts));
     const endMonth = `${ymKey(y, m)}-${pad(daysIn(y, m))}`;
     for (const card of S.cards.filter(c => c.account === acc.id)) {
       for (let k = -3; k <= 0; k++) {
@@ -333,7 +336,7 @@
     }
     r.debitsPast = round2(r.debitsPast);
     r.pendingRec = [...pendingRecurring(y, m, d), ...pendingPlans(y, m, d)].filter(x => x.pay === acc.id);
-    r.stimato = round2(last.amount - r.after - r.debitsPast);
+    r.stimato = round2(last.amount - r.after - r.debitsPast + r.inAfter);
     r.fineMese = round2(r.stimato - r.pendingCards.reduce((a, x) => a + x.amount, 0) - r.pendingRec.reduce((a, x) => a + Number(x.amount), 0));
     return r;
   }
@@ -748,6 +751,7 @@
         <div class="acc-lines">
           <div><span>Saldo inserito il ${fmtDate(c.last.date)}</span><span class="num">${eur(c.last.amount)}</span></div>
           ${c.after ? `<div><span>Spese pagate col conto dopo</span><span class="num neg">−${eur(c.after)}</span></div>` : ''}
+          ${c.inAfter ? `<div><span>Entrate arrivate dopo</span><span class="num delta-down">+${eur(c.inAfter)}</span></div>` : ''}
           ${c.debitsPast ? `<div><span>Addebiti carte già passati</span><span class="num neg">−${eur(c.debitsPast)}</span></div>` : ''}
           ${c.pendingCards.map(x => `<div><span>${esc(x.card)} il ${fmtDate(x.date)}</span><span class="num neg">−${eur(x.amount)}</span></div>`).join('')}
           ${c.pendingRec.map(x => `<div><span>${esc(x.desc)} ${x.byEnd ? 'entro il' : 'il'} ${fmtDate(x.date)}</span><span class="num neg">−${eur(Number(x.amount))}</span></div>`).join('')}
@@ -788,7 +792,42 @@
         <div class="btn-row"><button class="btn" data-action="card-detail" data-id="${card.id}">Dettaglio ed estratti</button><button class="btn" data-action="add-card" data-id="${card.id}">+ Spesa con carta</button><button class="btn" data-action="card-opening" data-id="${card.id}">Saldo ad oggi</button></div></div>`;
     }
     html += `<div class="tiny muted" style="margin:4px 4px 12px">Le spese con carta contano nel giorno dell'acquisto, nella loro categoria. L'addebito del mese dopo scala solo il saldo del conto e non viene contato di nuovo come spesa.</div>`;
+    html += renderEntrate();
     return html;
+  }
+
+  // ---------- ENTRATE ----------
+  function incomeLabel(i) { return i.month ? `${MESI[+i.month.slice(5) - 1]} ${i.month.slice(0, 4)}` : (i.desc || i.group); }
+  function renderEntrate() {
+    const inc = S.incomes || []; const y = new Date().getFullYear();
+    const groups = new Map();
+    for (const i of inc.slice().sort((a, b) => b.date.localeCompare(a.date))) { if (!groups.has(i.group)) groups.set(i.group, []); groups.get(i.group).push(i); }
+    let html = `<h2 style="font-size:15px;margin:16px 4px 8px">Entrate</h2>`;
+    if (!inc.length) html += `<div class="card"><div class="empty">Nessuna entrata registrata</div></div>`;
+    for (const [g, list] of groups) {
+      const tot = sum(list); const totY = sum(list.filter(i => i.date.startsWith(String(y))));
+      const monthly = list.some(i => i.month);
+      html += `<div class="card"><div class="row between"><h2 style="margin:0">${esc(g)}</h2><b class="num">${eur(tot)}</b></div>
+        <div class="small muted" style="margin:2px 0 6px">${list.length} ${list.length === 1 ? 'accredito' : 'accrediti'}${monthly ? ` · media ${eur(tot / list.length)} al mese` : ''}${totY !== tot ? ` · nel ${y}: ${eur(totY)}` : ''}</div>
+        <ul class="list">${list.map(i => `<li class="item" data-action="inc-edit" data-id="${i.id}"><div class="ico">💶</div><div class="grow"><div class="t">${esc(incomeLabel(i))}</div>
+          <div class="s">Accreditato il ${fmtDate(i.date)}${i.account ? ' su ' + esc(S.accounts.find(a => a.id === i.account)?.name || '') : ''}${i.month && i.desc ? ' · ' + esc(i.desc) : ''}</div></div><div class="a delta-down">+${eur(i.amount)}</div></li>`).join('')}</ul></div>`;
+    }
+    html += `<button class="btn block" style="margin-bottom:12px" data-action="inc-edit" data-id="">+ Aggiungi entrata</button>`;
+    return html;
+  }
+  function editIncome(id) {
+    const t = todayStr();
+    const i = id ? S.incomes.find(x => x.id === id) : { group: 'Stipendi Nues', desc: '', month: ymKey(...addMonth(+t.slice(0, 4), +t.slice(5, 7), -1)), date: t, amount: '', account: S.accounts[0]?.id };
+    const groups = [...new Set((S.incomes || []).map(x => x.group))];
+    openSheet(`<div class="sheet-h"><h2>${id ? 'Entrata' : 'Nuova entrata'}</h2><button class="icon-btn" data-action="close" aria-label="Chiudi">✕</button></div>
+      <input class="amount-inp" id="i-amount" inputmode="decimal" placeholder="0,00 €" value="${i.amount !== '' ? num2(Number(i.amount)) : ''}" aria-label="Importo">
+      <label class="fld"><span>Sezione (es. Stipendi Nues, Transazione Firecom)</span><input class="inp" id="i-group" list="inc-groups" value="${esc(i.group)}"></label>
+      <datalist id="inc-groups">${groups.map(g => `<option value="${esc(g)}">`).join('')}</datalist>
+      <label class="fld"><span>Mese di riferimento (per gli stipendi, altrimenti vuoto)</span><input class="inp" id="i-month" type="month" value="${i.month || ''}"></label>
+      <label class="fld"><span>Descrizione o nota</span><input class="inp" id="i-desc" value="${esc(i.desc || '')}"></label>
+      <label class="fld"><span>Data di accredito</span><input class="inp" type="date" id="i-date" value="${i.date}"></label>
+      <label class="fld"><span>Accreditato su</span><select class="inp" id="i-acc">${S.accounts.map(a => `<option value="${a.id}" ${i.account === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
+      <div class="sheet-actions">${id ? '<button class="btn danger" data-action="inc-del" data-id="' + id + '">Elimina</button>' : ''}<button class="btn primary" data-action="inc-save" data-id="${id || ''}">Salva</button></div>`, { kind: 'income' });
   }
 
   // ---------- sheet (modal) ----------
@@ -1138,6 +1177,15 @@
     }
     const wss = XLSX.utils.aoa_to_sheet(sum12); wss['!cols'] = [{ wch: 11 }, ...cats.map(() => ({ wch: 12 })), { wch: 11 }];
     XLSX.utils.book_append_sheet(wb, wss, 'Riepilogo');
+    const inc = (S.incomes || []).filter(i => i.date.startsWith(String(y))).sort((a, b) => a.date.localeCompare(b.date));
+    if (inc.length) {
+      const rows = [['Sezione', 'Mese di riferimento', 'Data accredito', 'Importo', 'Descrizione', 'Conto']];
+      for (const i of inc) rows.push([i.group, i.month ? incomeLabel(i) : '', new Date(i.date + 'T12:00'), i.amount, i.desc || '', S.accounts.find(a => a.id === i.account)?.name || '']);
+      const wsi = XLSX.utils.aoa_to_sheet(rows, { cellDates: true });
+      for (let r = 2; r <= rows.length; r++) { const c = wsi['C' + r]; if (c) c.z = 'dd/mm/yyyy'; }
+      wsi['!cols'] = [{ wch: 22 }, { wch: 16 }, { wch: 13 }, { wch: 11 }, { wch: 28 }, { wch: 12 }];
+      XLSX.utils.book_append_sheet(wb, wsi, `Entrate ${y}`);
+    }
     const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
     await shareOrDownload(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `SpeseSmart-${y}.xlsx`, `Spese ${y}`);
   }
@@ -1161,7 +1209,7 @@
       const ids = new Set(S.expenses.map(e => e.id)); let k = 0;
       for (const e of n.expenses) if (!ids.has(e.id)) { S.expenses.push(e); k++; }
       // only lists the file really contains (normalize fills the others with defaults)
-      for (const key of ['categories', 'accounts', 'cards', 'recurring', 'funds']) {
+      for (const key of ['categories', 'accounts', 'cards', 'recurring', 'funds', 'incomes']) {
         if (!Array.isArray(o[key])) continue;
         const have = new Set(S[key].map(x => x.id));
         for (const x of n[key]) if (!have.has(x.id)) S[key].push(x);
@@ -1248,6 +1296,16 @@
       case 'f-save': if (sheetCtx.onSave() !== false) { save(); render(); back(); } break;
       case 'f-del': if (confirm('Eliminare?')) { sheetCtx.onDelete(); save(); render(); back(); } break;
       case 'balance': editBalance(id, el.dataset.list || 'accounts'); break;
+      case 'inc-edit': editIncome(id); break;
+      case 'inc-save': {
+        const amount = parseAmount($('#i-amount').value); const date = $('#i-date').value; const group = $('#i-group').value.trim();
+        if (!(amount > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !group) { toast('Servono importo, data e sezione'); break; }
+        const vals = { amount, date, group, month: $('#i-month').value || null, desc: $('#i-desc').value.trim(), account: $('#i-acc').value };
+        S.incomes = S.incomes || [];
+        if (id) Object.assign(S.incomes.find(x => x.id === id), vals); else S.incomes.push({ id: 'in-' + uid(), ts: Date.now(), ...vals });
+        save(); closeSheet(); render(); toast('Entrata salvata'); break;
+      }
+      case 'inc-del': if (confirm('Eliminare questa entrata?')) { S.incomes = S.incomes.filter(x => x.id !== id); save(); closeSheet(); render(); } break;
       case 'fund-edit': editFund(id); break;
       case 'bal-del': {
         const list = el.dataset.list || 'accounts';
