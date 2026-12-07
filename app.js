@@ -173,7 +173,24 @@
   const activeCats = () => S.categories.filter(c => !c.hidden && !c.legacy);
 
   // ---------- recurring ----------
+  // a recurring payment recorded by hand (same description, same month) counts as paid
+  function linkManualRecurring() {
+    const t = todayStr(); const y = +t.slice(0, 4), m = +t.slice(5, 7); let changed = false;
+    for (const r of S.recurring) {
+      const d = (r.desc || '').trim().toLowerCase();
+      if (!r.active || !r.start || !d) continue;
+      for (const [yy, mm] of [addMonth(y, m, -1), [y, m]]) {
+        const ym = ymKey(yy, mm); const key = `${r.id}|${ym}`;
+        if (r.start > ym || S.generated[key]) continue;
+        if (r.freq === 'annuale' && Number(r.month || 1) !== mm) continue;
+        const e = S.expenses.find(x => !x.rec && x.date.startsWith(ym) && (x.desc || '').trim().toLowerCase().startsWith(d));
+        if (e) { S.generated[key] = e.id; e.rec = r.id; e.manual = true; changed = true; }
+      }
+    }
+    if (changed) saveRaw();
+  }
   function runRecurring() {
+    linkManualRecurring();
     const t = todayStr(); const ty = +t.slice(0, 4), tm = +t.slice(5, 7);
     const added = [];
     for (const r of S.recurring) {
@@ -831,7 +848,7 @@
     if (ctx.isNew) {
       const e = { id: d.id, date, amount, cat: d.cat, desc, pay: d.pay, ts: Date.now() };
       if (ctx.recKey) { e.rec = ctx.recId; e.manual = true; S.generated[ctx.recKey] = e.id; }
-      S.expenses.push(e); save(); closeSheet(); render();
+      S.expenses.push(e); linkManualRecurring(); save(); closeSheet(); render();
       toast(`Aggiunta: ${desc || catName(d.cat)} ${eur(amount)}`, 'Annulla', () => { S.expenses = S.expenses.filter(x => x.id !== e.id); if (ctx.recKey) delete S.generated[ctx.recKey]; save(); render(); });
     } else {
       const e = S.expenses.find(x => x.id === d.id);
