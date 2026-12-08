@@ -247,6 +247,9 @@
     ];
   }
   const payName = id => payMethods().find(p => p.id === id)?.name || '';
+  // destination of a transfer: one of the accounts, or an account not in the app
+  const giroTo = e => (e.to && S.accounts.find(a => a.id === e.to)?.name) || 'altro conto';
+  const internalGiro = e => !!e.to && S.accounts.some(a => a.id === e.to) && S.accounts.some(a => a.id === e.pay);
   const activeCats = () => S.categories.filter(c => !c.hidden && !c.legacy);
 
   // ---------- recurring ----------
@@ -397,8 +400,12 @@
     const last = lastBalance(acc);
     const r = { last, after: 0, debitsPast: 0, pendingCards: [], pendingRec: [], stimato: null, fineMese: null };
     if (!last) return r;
-    r.after = sum(S.expenses.filter(e => e.pay === acc.id && isSpesa(e) && (e.rec && !e.manual ? e.date > last.date : (e.ts || 0) > last.ts)));
+    const afterBal = e => (e.rec && !e.manual ? e.date > last.date : (e.ts || 0) > last.ts);
+    r.after = sum(S.expenses.filter(e => e.pay === acc.id && isSpesa(e) && afterBal(e)));
     r.inAfter = sum((S.incomes || []).filter(i => i.account === acc.id && (i.ts || 0) > last.ts));
+    // transfers move money between two accounts: out of 'pay', into 'to'
+    r.girOut = sum(S.expenses.filter(e => e.pay === acc.id && !isSpesa(e) && afterBal(e)));
+    r.girIn = sum(S.expenses.filter(e => e.to === acc.id && e.pay !== acc.id && afterBal(e)));
     const endMonth = `${ymKey(y, m)}-${pad(daysIn(y, m))}`;
     for (const card of S.cards.filter(c => c.account === acc.id)) {
       for (let k = -3; k <= 0; k++) {
@@ -411,7 +418,7 @@
     }
     r.debitsPast = round2(r.debitsPast);
     r.pendingRec = [...pendingRecurring(y, m, d), ...pendingPlans(y, m, d)].filter(x => x.pay === acc.id);
-    r.stimato = round2(last.amount - r.after - r.debitsPast + r.inAfter);
+    r.stimato = round2(last.amount - r.after - r.girOut - r.debitsPast + r.inAfter + r.girIn);
     r.fineMese = round2(r.stimato - r.pendingCards.reduce((a, x) => a + x.amount, 0) - r.pendingRec.reduce((a, x) => a + Number(x.amount), 0));
     return r;
   }
@@ -467,7 +474,8 @@
 
   const itemHtml = (e, showDate) => {
     const c = catOf(e.cat);
-    const sub = [showDate ? fmtDate(e.date) : '', c ? c.name : '', payName(e.pay)].filter(Boolean).join(' · ');
+    const sub = e.cat === 'giroconti' ? [showDate ? fmtDate(e.date) : '', `${payName(e.pay) || '?'} → ${giroTo(e)}`].filter(Boolean).join(' · ')
+      : [showDate ? fmtDate(e.date) : '', c ? c.name : '', payName(e.pay)].filter(Boolean).join(' · ');
     return `<li class="item${isSpesa(e) ? '' : ' excluded'}" data-action="edit" data-id="${e.id}">
       <div class="ico" aria-hidden="true">${esc(catIcon(e.cat))}</div>
       <div class="grow"><div class="t">${esc(e.desc || catName(e.cat))}${e.rec ? '<span class="badge">auto</span>' : ''}</div><div class="s">${esc(sub)}</div></div>
@@ -651,7 +659,7 @@
     const t = todayStr(); const allInc = (S.incomes || []).filter(i => i.date.startsWith(String(y)));
     const inc = allInc.filter(i => !i.transfer);
     const trIn = sum(allInc.filter(i => i.transfer));
-    const trOut = sum(byPrefix(String(y)).filter(e => catOf(e.cat)?.notExpense));
+    const trOut = sum(byPrefix(String(y)).filter(e => catOf(e.cat)?.notExpense && !internalGiro(e)));
     const trNet = round2(trIn - trOut);
     const rows = []; let run = 0;
     for (let m = 1; m <= 12; m++) {
@@ -672,7 +680,7 @@
       <div class="tiny muted" style="margin-top:6px">Entrate per data di accredito, spese per data della spesa. I giroconti non contano.</div></div>
       ${trIn || trOut ? `<div class="card"><div class="row between"><b>Giroconti netti tra i conti</b><b class="num ${sign(trNet)}">${fmtS(trNet)}</b></div>
         <div class="acc-lines"><div><span>Arrivati dagli altri conti</span><span class="num">+${eur(trIn)}</span></div><div><span>Mandati agli altri conti</span><span class="num">−${eur(trOut)}</span></div></div>
-        <div class="tiny muted" style="margin-top:6px">Soldi tuoi spostati tra i conti: non sono entrate né spese. ${trNet > 0 ? 'Il saldo positivo è la parte di spese coperta con i risparmi degli altri conti.' : ''}</div></div>` : ''}`;
+        <div class="tiny muted" style="margin-top:6px">Soldi tuoi spostati con conti che non sono nell'app: non sono entrate né spese. I giroconti tra i conti dell'app si annullano e non compaiono qui. ${trNet > 0 ? 'Il saldo positivo è la parte di spese coperta con i risparmi degli altri conti.' : ''}</div></div>` : ''}`;
     html += `<div class="table-wrap"><table class="grid"><thead><tr><th>Mese</th><th>Entrate</th><th>Spese</th><th>Differenza</th><th>Progressivo</th></tr></thead><tbody>
       ${rows.map(r => `<tr><td>${MESI[r.m - 1]}</td><td class="${r.i ? '' : 'zero'}">${r.i ? num2(r.i) : '–'}</td><td class="${r.e ? '' : 'zero'}">${r.e ? num2(r.e) : '–'}</td>
         <td class="${r.future ? 'zero' : sign(r.d)}">${r.future ? '–' : (r.d > 0 ? '+' : '') + num2(r.d)}</td><td class="tcol ${r.future ? 'zero' : sign(r.run)}">${r.future ? '–' : num2(r.run)}</td></tr>`).join('')}
@@ -875,12 +883,14 @@
           <div><span>Saldo inserito il ${fmtDate(c.last.date)}</span><span class="num">${eur(c.last.amount)}</span></div>
           ${c.after ? `<div><span>Spese pagate col conto dopo</span><span class="num neg">−${eur(c.after)}</span></div>` : ''}
           ${c.inAfter ? `<div><span>Entrate arrivate dopo</span><span class="num delta-down">+${eur(c.inAfter)}</span></div>` : ''}
+          ${c.girIn ? `<div><span>🔁 Giroconti arrivati dopo</span><span class="num delta-down">+${eur(c.girIn)}</span></div>` : ''}
+          ${c.girOut ? `<div><span>🔁 Giroconti mandati dopo</span><span class="num neg">−${eur(c.girOut)}</span></div>` : ''}
           ${c.debitsPast ? `<div><span>Addebiti carte già passati</span><span class="num neg">−${eur(c.debitsPast)}</span></div>` : ''}
           ${c.pendingCards.map(x => `<div><span>${esc(x.card)} il ${fmtDate(x.date)}</span><span class="num neg">−${eur(x.amount)}</span></div>`).join('')}
           ${c.pendingRec.map(x => `<div><span>${esc(x.desc)} ${x.byEnd ? 'entro il' : 'il'} ${fmtDate(x.date)}</span><span class="num neg">−${eur(Number(x.amount))}</span></div>`).join('')}
           <div style="border-top:1px solid var(--line);margin-top:4px;padding-top:6px"><b>Previsto a fine mese</b><b class="num ${c.fineMese < 0 ? 'neg' : ''}">${eur(c.fineMese)}</b></div>
         </div>
-        <div class="btn-row"><button class="btn" data-action="bank-import" data-id="${a.id}">Importa movimenti banca</button></div></div>`;
+        <div class="btn-row"><button class="btn" data-action="giro-new" data-id="${a.id}">🔁 Giroconto</button><button class="btn" data-action="bank-import" data-id="${a.id}">Importa movimenti banca</button></div></div>`;
     }
     if (S.funds.length) {
       html += `<h2 style="font-size:15px;margin:16px 4px 8px">Fondi pensione</h2>`;
@@ -1009,10 +1019,18 @@
   }
   const partyKey = p => p.toLowerCase().replace(/[^a-z ]/g, ' ').split(/\s+/).filter(w => w.length > 2).slice(0, 2).join(' ');
   const isMe = p => { const w = (S.settings.myName || '').toLowerCase().split(/\s+/).filter(x => x.length > 2); return w.length > 0 && w.every(x => p.toLowerCase().includes(x)); };
-  function suggestOut(m, party) {
-    const rule = S.bankRules[partyKey(party)]; if (rule && rule.cat) return { cat: rule.cat, desc: rule.desc || party };
+  // the other account of a transfer: learned from past choices, else a guess from the bank code
+  function guessOther(m, accId) {
+    const others = S.accounts.filter(a => a.id !== accId); const t = (m.op + ' ' + m.det).toUpperCase();
+    if (/ZURI/.test(t)) { const z = others.find(a => /zurich/i.test(a.name)); if (z) return z.id; }
+    if (/FIBK|FIDEURAM/.test(t)) { const f = others.find(a => /fideuram/i.test(a.name)); if (f) return f.id; }
+    return others[0]?.id || '';
+  }
+  function suggestOut(m, party, accId) {
+    const rule = S.bankRules[partyKey(party)];
+    if (rule && rule.cat) return { cat: rule.cat, desc: rule.desc || party, to: rule.cat === 'giroconti' ? (rule.to !== undefined ? rule.to : guessOther(m, accId)) : undefined };
     const t = (m.op + ' ' + m.det + ' ' + party).toUpperCase(); const pl = party.toLowerCase();
-    if (/BONIFICO/.test(m.op.toUpperCase()) && isMe(party)) return { cat: 'giroconti', desc: 'Giroconto' };
+    if (/BONIFICO/.test(m.op.toUpperCase()) && isMe(party)) return { cat: 'giroconti', desc: 'Giroconto', to: guessOther(m, accId) };
     const recur = S.recurring.find(r => r.desc && t.includes(r.desc.toUpperCase().split(' ').pop()));
     if (recur) return { cat: recur.cat, desc: recur.desc };
     const rules = [[/AMAZON/, 'amazon', 'Amazon'], [/CHUBB/, 'abbonamenti', 'Assicurazione Chubb'], [/DAZN|NETFLIX|SPOTIFY|PRIME VIDEO|DISNEY/, 'abbonamenti'],
@@ -1033,13 +1051,13 @@
     if (/tempo libero|spettacol|viaggi/.test(bc)) return { cat: 'uscite', desc: party };
     return { cat: catOf('varie') ? 'varie' : activeCats()[0]?.id, desc: party };
   }
-  function suggestIn(m, party) {
+  function suggestIn(m, party, accId) {
     const rule = S.bankRules['in:' + partyKey(party)];
     const t = (m.op + ' ' + m.det).toUpperCase(); let month = null;
     const mm = t.match(/STIPENDIO\s+([A-Z]+)\s+(\d{4})/);
     if (mm) { const i = MESI.findIndex(x => x.toUpperCase() === mm[1]); if (i >= 0) month = `${mm[2]}-${pad(i + 1)}`; }
-    if (rule) return { group: rule.group, transfer: !!rule.transfer, desc: rule.desc || party, month };
-    if (isMe(party)) return { group: 'Giroconti in entrata', transfer: true, desc: 'Da te stesso', month };
+    if (rule) return { group: rule.group, transfer: !!rule.transfer, desc: rule.desc || party, month, from: rule.transfer ? (rule.from !== undefined ? rule.from : isMe(party) ? guessOther(m, accId) : '') : '' };
+    if (isMe(party)) return { group: 'Giroconti in entrata', transfer: true, desc: 'Da te stesso', month, from: guessOther(m, accId) };
     if (/STIPENDIO/.test(t)) return { group: `Stipendi ${party.split(' ')[0]}`, transfer: false, desc: '', month };
     if (/INPS/.test(t)) return { group: 'INPS', transfer: false, desc: /NASPI/.test(t) ? 'NASpI' : 'INPS', month };
     return { group: 'Altre entrate', transfer: false, desc: party, month };
@@ -1057,7 +1075,7 @@
       if (o) { o.done = s.done = true; res.storni.push(o, s); }
     }
     const cashy = new Set(['bar', 'fumo']);
-    const cand = S.expenses.filter(e => !used.has(e.id) && isFinite(e.amount));
+    const cand = S.expenses.filter(e => !used.has(e.id) && isFinite(e.amount) && !(e.to && e.pay !== accId));
     for (let win = 0; win <= 6; win++) for (const o of outs) {
       if (o.done || o.kind === 'prelievo' || o.kind === 'carta') continue;
       const e = cand.find(e => !used.has(e.id) && Math.abs(e.amount - o.abs) < 0.005 && Math.abs(D(e.date) - D(o.date)) === win
@@ -1078,14 +1096,16 @@
       if (o.done) continue;
       if (o.kind === 'prelievo') { res.cash.push(o); continue; }
       if (o.kind === 'carta') { res.cards.push(o); continue; }
-      const party = bankParty(o); res.out.push({ m: o, party, sug: suggestOut(o, party) });
+      const party = bankParty(o); res.out.push({ m: o, party, sug: suggestOut(o, party, accId) });
     }
     const incCand = (S.incomes || []).filter(i => !usedIn.has(i.id));
     for (const m of ins) {
       if (m.done) continue;
       const i = incCand.find(i => !usedIn.has(i.id) && Math.abs(i.amount - m.amount) < 0.005 && Math.abs(D(i.date) - D(m.date)) <= 3);
       if (i) { usedIn.add(i.id); res.matched.push({ m, i }); continue; }
-      const party = bankParty(m); res.inc.push({ m, party, sug: suggestIn(m, party) });
+      const g = S.expenses.find(e => !used.has(e.id) && e.to === accId && e.pay !== accId && Math.abs(e.amount - m.amount) < 0.005 && Math.abs(D(e.date) - D(m.date)) <= 3);
+      if (g) { used.add(g.id); res.matched.push({ m, e: g }); continue; }
+      const party = bankParty(m); res.inc.push({ m, party, sug: suggestIn(m, party, accId) });
     }
     return res;
   }
@@ -1096,16 +1116,19 @@
   }
   function openBankReview(accId, res, fileName) {
     const acc = S.accounts.find(a => a.id === accId);
+    const accOpts = sel => S.accounts.filter(a => a.id !== accId).map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('') + `<option value="" ${!sel ? 'selected' : ''}>un conto non nell'app</option>`;
     const catOpts = sel => S.categories.filter(c => !c.legacy).map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.icon + ' ' + c.name)}</option>`).join('');
     const sec = (t, n) => `<div class="sec-t" style="margin-top:18px">${t}${n !== undefined ? ` · ${n}` : ''}</div>`;
     const rowOut = (x, i) => `<li class="item" style="flex-wrap:wrap"><input type="checkbox" class="bk-out" data-i="${i}" checked style="width:20px;height:20px">
       <div class="grow"><div class="t">${esc(x.party)}</div><div class="s">${fmtDate(x.m.date)} · ${esc(x.m.bankCat || x.m.op.slice(0, 40))}</div></div><div class="a">${eur(x.m.abs)}</div>
-      <div style="flex-basis:100%;display:flex;gap:6px;margin-top:6px"><select class="inp bk-cat" data-i="${i}" style="min-height:38px;padding:6px">${catOpts(x.sug.cat)}</select><input class="inp bk-desc" data-i="${i}" value="${esc(x.sug.desc)}" style="min-height:38px;padding:6px"></div></li>`;
+      <div style="flex-basis:100%;display:flex;gap:6px;margin-top:6px"><select class="inp bk-cat" data-i="${i}" style="min-height:38px;padding:6px">${catOpts(x.sug.cat)}</select><input class="inp bk-desc" data-i="${i}" value="${esc(x.sug.desc)}" style="min-height:38px;padding:6px"></div>
+      <div class="bk-tow" data-i="${i}" style="flex-basis:100%;display:${x.sug.cat === 'giroconti' ? 'flex' : 'none'};gap:6px;margin-top:6px;align-items:center"><span class="small muted" style="white-space:nowrap">🔁 verso</span><select class="inp bk-to" data-i="${i}" style="min-height:38px;padding:6px">${accOpts(x.sug.to)}</select></div></li>`;
     const groups = [...new Set([...(S.incomes || []).map(i => i.group), ...res.inc.map(x => x.sug.group)])];
     const rowIn = (x, i) => `<li class="item" style="flex-wrap:wrap"><input type="checkbox" class="bk-in" data-i="${i}" checked style="width:20px;height:20px">
       <div class="grow"><div class="t">${esc(x.party)}</div><div class="s">${fmtDate(x.m.date)}${x.sug.month ? ' · ' + MESI[+x.sug.month.slice(5) - 1] + ' ' + x.sug.month.slice(0, 4) : ''}</div></div><div class="a delta-down">+${eur(x.m.amount)}</div>
       <div style="flex-basis:100%;display:flex;gap:6px;margin-top:6px;align-items:center"><input class="inp bk-group" data-i="${i}" list="bk-groups" value="${esc(x.sug.group)}" style="min-height:38px;padding:6px">
-      <label class="check" style="padding:0;white-space:nowrap"><input type="checkbox" class="bk-tr" data-i="${i}" ${x.sug.transfer ? 'checked' : ''}> giroconto</label></div></li>`;
+      <label class="check" style="padding:0;white-space:nowrap"><input type="checkbox" class="bk-tr" data-i="${i}" ${x.sug.transfer ? 'checked' : ''}> giroconto</label></div>
+      <div class="bk-fromw" data-i="${i}" style="flex-basis:100%;display:${x.sug.transfer ? 'flex' : 'none'};gap:6px;margin-top:6px;align-items:center"><span class="small muted" style="white-space:nowrap">🔁 dal conto</span><select class="inp bk-from" data-i="${i}" style="min-height:38px;padding:6px">${accOpts(x.sug.from)}</select></div></li>`;
     // two card debits in the same month: the earlier goes to the card with the earlier debit day
     const byMonth = {}; for (const x of res.cards) (byMonth[x.date.slice(0, 7)] = byMonth[x.date.slice(0, 7)] || []).push(x);
     const sortedCards = S.cards.slice().sort((a, b) => (+a.debitDay || 15) - (+b.debitDay || 15));
@@ -1123,23 +1146,30 @@
       ${matchedOut.length ? `<details style="margin-top:14px"><summary class="small muted">Già nell'app: ${matchedOut.length} uscite${matchedIn.length ? ` e ${matchedIn.length} entrate` : ''}</summary><ul class="list">${[...matchedOut, ...matchedIn].sort((a, b) => b.m.date.localeCompare(a.m.date)).slice(0, 300).map(x => `<li class="item"><div class="grow"><div class="t">${esc(bankParty(x.m))}</div><div class="s">${fmtDate(x.m.date)} → ${esc(x.e ? (x.e.desc || catName(x.e.cat)) + ' del ' + fmtDate(x.e.date) : x.i.group)}</div></div><div class="a">${eur(Math.abs(x.m.amount))}</div></li>`).join('')}</ul></details>` : ''}
       <div class="sheet-actions"><button class="btn primary" data-action="bk-apply">Registra</button></div>`;
     openSheet(html, { kind: 'bank', accId, res }, true);
+    sheet.querySelectorAll('.bk-cat').forEach(el => el.addEventListener('change', () => { sheet.querySelector(`.bk-tow[data-i="${el.dataset.i}"]`).style.display = el.value === 'giroconti' ? 'flex' : 'none'; }));
+    sheet.querySelectorAll('.bk-tr').forEach(el => el.addEventListener('change', () => { sheet.querySelector(`.bk-fromw[data-i="${el.dataset.i}"]`).style.display = el.checked ? 'flex' : 'none'; }));
   }
   function applyBank() {
-    const { accId, res } = sheetCtx; let nOut = 0, nIn = 0, nCard = 0; const now = Date.now();
+    const { accId, res } = sheetCtx; let nOut = 0, nIn = 0, nCard = 0, nGir = 0; const now = Date.now();
     document.querySelectorAll('.bk-out').forEach(cb => {
       const x = res.out[+cb.dataset.i];
       if (!cb.checked) { S.bankSeen[x.m.key] = 'ignorato'; return; }
       const cat = document.querySelector(`.bk-cat[data-i="${cb.dataset.i}"]`).value; const desc = document.querySelector(`.bk-desc[data-i="${cb.dataset.i}"]`).value.trim();
-      S.expenses.push({ id: uid(), date: x.m.date, amount: x.m.abs, cat, desc, pay: accId, ts: Date.parse(x.m.date + 'T12:00'), bankKey: x.m.key });
-      S.bankRules[partyKey(x.party)] = { cat, desc }; S.bankSeen[x.m.key] = 'aggiunto'; nOut++;
+      const e = { id: uid(), date: x.m.date, amount: x.m.abs, cat, desc, pay: accId, ts: Date.parse(x.m.date + 'T12:00'), bankKey: x.m.key };
+      const rule = { cat, desc };
+      if (cat === 'giroconti') { e.to = document.querySelector(`.bk-to[data-i="${cb.dataset.i}"]`).value || null; rule.to = e.to || ''; nGir++; } else nOut++;
+      S.expenses.push(e); S.bankRules[partyKey(x.party)] = rule; S.bankSeen[x.m.key] = 'aggiunto';
     });
     document.querySelectorAll('.bk-in').forEach(cb => {
       const x = res.inc[+cb.dataset.i];
       if (!cb.checked) { S.bankSeen[x.m.key] = 'ignorato'; return; }
       const group = document.querySelector(`.bk-group[data-i="${cb.dataset.i}"]`).value.trim() || 'Altre entrate'; const transfer = document.querySelector(`.bk-tr[data-i="${cb.dataset.i}"]`).checked;
+      const from = transfer ? document.querySelector(`.bk-from[data-i="${cb.dataset.i}"]`).value : '';
+      S.bankRules['in:' + partyKey(x.party)] = { group, transfer, desc: x.sug.desc, ...(transfer ? { from } : {}) }; S.bankSeen[x.m.key] = 'aggiunto';
+      // from another account of the app: a transfer between the two accounts, not an income
+      if (from) { S.expenses.push({ id: uid(), date: x.m.date, amount: x.m.amount, cat: 'giroconti', desc: 'Giroconto', pay: from, to: accId, ts: Date.parse(x.m.date + 'T12:00'), bankKey: x.m.key }); nGir++; return; }
       S.incomes = S.incomes || [];
-      S.incomes.push({ id: 'in-' + uid(), group, month: x.sug.month, date: x.m.date, amount: x.m.amount, desc: x.sug.desc, account: accId, transfer, ts: Date.parse(x.m.date + 'T12:00'), bankKey: x.m.key });
-      S.bankRules['in:' + partyKey(x.party)] = { group, transfer, desc: x.sug.desc }; S.bankSeen[x.m.key] = 'aggiunto'; nIn++;
+      S.incomes.push({ id: 'in-' + uid(), group, month: x.sug.month, date: x.m.date, amount: x.m.amount, desc: x.sug.desc, account: accId, transfer, ts: Date.parse(x.m.date + 'T12:00'), bankKey: x.m.key }); nIn++;
     });
     document.querySelectorAll('.bk-card').forEach(cb => {
       const x = res.cards[+cb.dataset.i]; S.bankSeen[x.key] = cb.checked ? 'carta' : 'ignorato';
@@ -1151,7 +1181,7 @@
     for (const x of res.matched) { S.bankSeen[x.m.key] = 'trovato'; if (x.e) x.e.bankKey = x.m.key; if (x.i) x.i.bankKey = x.m.key; }
     for (const x of [...res.cash, ...res.storni]) S.bankSeen[x.key] = 'escluso';
     save(); closeSheet(); render();
-    toast(`Registrate ${nOut} uscite e ${nIn} entrate${nCard ? `, ${nCard} estratti carta` : ''}`, null, null, 6000);
+    toast(`Registrate ${nOut} uscite, ${nIn} entrate${nGir ? ` e ${nGir} giroconti` : ''}${nCard ? `, ${nCard} estratti carta` : ''}`, null, null, 6000);
   }
   bankInput.addEventListener('change', async () => {
     const f = bankInput.files[0]; bankInput.value = ''; if (!f) return;
@@ -1190,11 +1220,25 @@
     const d = exp ? { ...exp } : { id: uid(), date: preset.date || todayStr(), amount: preset.amount ?? '', cat: preset.cat || '', desc: preset.desc || '', pay: preset.pay || S.settings.defaultPay };
     const di = descIndex();
     const descs = [...di.values()].sort((a, b) => b.count - a.count);
-    const cats = activeCats();
-    if (d.cat && !cats.find(c => c.id === d.cat)) cats.push(catOf(d.cat) || { id: d.cat, name: d.cat, icon: '•' });
-    const pm = payMethods();
-    const html = `<div class="sheet-h"><h2>${isNew ? 'Nuova spesa' : 'Modifica spesa'}</h2><button class="icon-btn" data-action="close" aria-label="Chiudi">✕</button></div>
+    const giro = exp ? exp.cat === 'giroconti' : preset.mode === 'giro';
+    const cats = activeCats().filter(c => c.id !== 'giroconti');
+    if (d.cat && d.cat !== 'giroconti' && !cats.find(c => c.id === d.cat)) cats.push(catOf(d.cat) || { id: d.cat, name: d.cat, icon: '•' });
+    const pm = payMethods(); const accs = S.accounts;
+    d.from = accs.some(a => a.id === d.pay) ? d.pay : (accs.find(a => a.id === S.settings.defaultPay) || accs[0])?.id;
+    d.to = exp ? (exp.to || '') : (preset.to ?? (accs.find(a => a.id !== d.from)?.id || ''));
+    const title = g => isNew ? (g ? 'Nuovo giroconto' : 'Nuova spesa') : (g ? 'Modifica giroconto' : 'Modifica spesa');
+    const html = `<div class="sheet-h"><h2 id="e-title">${title(giro)}</h2><button class="icon-btn" data-action="close" aria-label="Chiudi">✕</button></div>
+      <div class="seg" id="e-mode"><button class="${giro ? '' : 'on'}" data-action="e-mode" data-v="spesa">Spesa</button><button class="${giro ? 'on' : ''}" data-action="e-mode" data-v="giro">🔁 Giroconto</button></div>
       <input class="amount-inp" id="e-amount" inputmode="decimal" autocomplete="off" placeholder="0,00 €" value="${d.amount !== '' ? num2(d.amount) : ''}" aria-label="Importo">
+      <div id="e-blk-giro" ${giro ? '' : 'hidden'}>
+        <div class="sec-t">Dal conto</div>
+        <div class="chips" id="e-from">${accs.map(a => `<button class="chip ${d.from === a.id ? 'on' : ''}" data-action="e-from" data-id="${a.id}">🏦 ${esc(a.name)}</button>`).join('')}</div>
+        <div class="sec-t">Al conto</div>
+        <div class="chips" id="e-to">${accs.map(a => `<button class="chip ${d.to === a.id ? 'on' : ''}" data-action="e-to" data-id="${a.id}">🏦 ${esc(a.name)}</button>`).join('')}<button class="chip ${d.to === '' ? 'on' : ''}" data-action="e-to" data-id="">Un conto non nell'app</button></div>
+        <label class="fld" style="margin-top:12px"><span>Nota (facoltativa)</span><input class="inp" id="e-gdesc" autocomplete="off" placeholder="Giroconto" value="${giro ? esc(d.desc === 'Giroconto' ? '' : d.desc) : ''}"></label>
+        <div class="tiny muted">Non è una spesa né un'entrata: i soldi escono dal primo conto ed entrano nel secondo, e i saldi stimati di tutti e due si aggiornano.</div>
+      </div>
+      <div id="e-blk-spesa" ${giro ? 'hidden' : ''}>
       <label class="fld"><span>Descrizione</span><input class="inp" id="e-desc" list="desc-list" autocomplete="off" placeholder="Es. Bar, Spesa Conad, Benzina" value="${esc(d.desc)}"></label>
       <datalist id="desc-list">${descs.slice(0, 200).map(x => `<option value="${esc(x.desc)}">`).join('')}</datalist>
       ${isNew ? `<div class="suggest">${descs.filter(x => x.cat && !catOf(x.cat)?.legacy).slice(0, 10).map(x => `<button class="chip" data-action="e-sugg" data-desc="${esc(x.desc)}">${esc(catIcon(x.cat))} ${esc(x.desc)}</button>`).join('')}</div>` : ''}
@@ -1202,10 +1246,11 @@
       <div class="chips" id="e-cats">${cats.map(c => `<button class="chip ${d.cat === c.id ? 'on' : ''}" data-action="e-cat" data-id="${c.id}">${esc(c.icon)} ${esc(c.name)}</button>`).join('')}</div>
       <div class="sec-t">Pagato con</div>
       <div class="chips" id="e-pays">${pm.map(p => `<button class="chip ${d.pay === p.id ? 'on' : ''}" data-action="e-pay" data-id="${p.id}">${p.kind === 'carta' ? '💳' : p.kind === 'contanti' ? '💶' : '🏦'} ${esc(p.name)}</button>`).join('')}</div>
+      </div>
       <label class="fld" style="margin-top:14px"><span>Data</span><input class="inp" type="date" id="e-date" value="${d.date}"></label>
       ${d.rec ? '<div class="small muted">Spesa ricorrente generata in automatico: puoi modificarla o eliminarla solo per questo mese.</div>' : ''}
       <div class="sheet-actions">${isNew ? '' : '<button class="btn danger" data-action="e-del">Elimina</button>'}<button class="btn primary" data-action="e-save">Salva</button></div>`;
-    openSheet(html, { kind: 'editor', draft: d, isNew, di, catTouched: !!d.cat, payTouched: !!preset.pay, recId: preset.recId, recKey: preset.recKey });
+    openSheet(html, { kind: 'editor', draft: d, isNew, di, mode: giro ? 'giro' : 'spesa', title, catTouched: !!d.cat && d.cat !== 'giroconti', payTouched: !!preset.pay, recId: preset.recId, recKey: preset.recKey });
     if (isNew) setTimeout(() => $('#e-amount')?.focus(), 60);
     $('#e-desc').addEventListener('change', ev => applyDesc(ev.target.value));
   }
@@ -1221,20 +1266,26 @@
     const ctx = sheetCtx; const d = ctx.draft;
     const amount = parseAmount($('#e-amount').value);
     if (!(amount > 0)) { toast('Inserisci un importo valido'); $('#e-amount').focus(); return; }
-    if (!d.cat) { toast('Scegli una categoria'); return; }
+    const giro = ctx.mode === 'giro';
+    if (giro) {
+      if (!S.accounts.some(a => a.id === d.from)) { toast('Scegli il conto da cui partono i soldi'); return; }
+      if (d.to === d.from) { toast('Scegli due conti diversi'); return; }
+      if (!catOf('giroconti')) S.categories.push({ id: 'giroconti', name: 'Giroconti tra conti', icon: '🔁', notExpense: true });
+    } else if (!d.cat || d.cat === 'giroconti') { toast('Scegli una categoria'); return; }
     const date = $('#e-date').value;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { toast('Data non valida'); return; }
-    const desc = $('#e-desc').value.trim();
+    const desc = giro ? ($('#e-gdesc').value.trim() || 'Giroconto') : $('#e-desc').value.trim();
+    const fields = giro ? { cat: 'giroconti', pay: d.from, to: d.to || null } : { cat: d.cat, pay: d.pay };
     if (!okClosed([date, ctx.isNew ? null : S.expenses.find(x => x.id === d.id)?.date], ctx.isNew ? 'Stai aggiungendo una spesa' : 'Questa spesa è')) return;
     if (ctx.isNew) {
-      const e = { id: d.id, date, amount, cat: d.cat, desc, pay: d.pay, ts: Date.now() };
+      const e = { id: d.id, date, amount, desc, ...fields, ts: Date.now() };
       if (ctx.recKey) { e.rec = ctx.recId; e.manual = true; S.generated[ctx.recKey] = e.id; }
       S.expenses.push(e); linkManualRecurring(); save(); closeSheet(); render();
-      toast(`Aggiunta: ${desc || catName(d.cat)} ${eur(amount)}`, 'Annulla', () => { S.expenses = S.expenses.filter(x => x.id !== e.id); if (ctx.recKey) delete S.generated[ctx.recKey]; save(); render(); });
+      toast(giro ? `Giroconto ${payName(e.pay)} → ${giroTo(e)}: ${eur(amount)}` : `Aggiunta: ${desc || catName(d.cat)} ${eur(amount)}`, 'Annulla', () => { S.expenses = S.expenses.filter(x => x.id !== e.id); if (ctx.recKey) delete S.generated[ctx.recKey]; save(); render(); });
     } else {
       const e = S.expenses.find(x => x.id === d.id);
-      if (e) Object.assign(e, { date, amount, cat: d.cat, desc, pay: d.pay });
-      save(); closeSheet(); render(); toast('Spesa aggiornata');
+      if (e) { Object.assign(e, { date, amount, desc, ...fields }); if (!giro) delete e.to; }
+      save(); closeSheet(); render(); toast(giro ? 'Giroconto aggiornato' : 'Spesa aggiornata');
     }
   }
   function deleteExpense(id) {
@@ -1527,7 +1578,7 @@
       XLSX.utils.book_append_sheet(wb, ws, `${MESI[m - 1]} ${y}`);
     }
     const list = [['Data', 'Spesa', 'Tipo spesa', 'Categoria', 'Pagamento', 'Ricorrente']];
-    for (const e of yl) list.push([new Date(e.date + 'T12:00'), e.amount, e.desc || '', catName(e.cat), payName(e.pay), e.rec ? 'sì' : '']);
+    for (const e of yl) list.push([new Date(e.date + 'T12:00'), e.amount, e.desc || '', catName(e.cat), e.cat === 'giroconti' ? `${payName(e.pay)} → ${giroTo(e)}` : payName(e.pay), e.rec ? 'sì' : '']);
     const wsl = XLSX.utils.aoa_to_sheet(list, { cellDates: true });
     for (let r = 2; r <= list.length; r++) { const c = wsl['A' + r]; if (c) c.z = 'dd/mm/yyyy'; const a = wsl['B' + r]; if (a) a.z = '#,##0.00'; }
     wsl['!cols'] = [{ wch: 11 }, { wch: 10 }, { wch: 26 }, { wch: 22 }, { wch: 14 }, { wch: 10 }];
@@ -1628,6 +1679,18 @@
       case 'e-cat': sheetCtx.draft.cat = id; sheetCtx.catTouched = true; setChip('e-cats', id); break;
       case 'e-pay': sheetCtx.draft.pay = id; sheetCtx.payTouched = true; setChip('e-pays', id); break;
       case 'e-sugg': $('#e-desc').value = el.dataset.desc; applyDesc(el.dataset.desc); break;
+      case 'e-mode': {
+        const g = el.dataset.v === 'giro'; sheetCtx.mode = g ? 'giro' : 'spesa';
+        $('#e-blk-giro').hidden = !g; $('#e-blk-spesa').hidden = g; $('#e-title').textContent = sheetCtx.title(g);
+        document.querySelectorAll('#e-mode button').forEach(b => b.classList.toggle('on', b === el)); break;
+      }
+      case 'e-from': {
+        const dr = sheetCtx.draft; dr.from = id; setChip('e-from', id);
+        if (dr.to === id) { dr.to = S.accounts.find(a => a.id !== id)?.id || ''; setChip('e-to', dr.to); }
+        break;
+      }
+      case 'e-to': sheetCtx.draft.to = id; setChip('e-to', id); break;
+      case 'giro-new': openEditor(null, { mode: 'giro', pay: id }); break;
       case 'e-save': saveEditor(); break;
       case 'e-del': deleteExpense(sheetCtx.draft.id); break;
       case 'm-prev': [UI.y, UI.m] = addMonth(UI.y, UI.m, -1); UI.day = null; render(); break;
