@@ -70,7 +70,8 @@
     s.cards = (o.cards || d.cards).map(c => ({ statements: {}, debitDay: 15, ...c }));
     for (const c of s.cards) if (c.plan && !c.plan.mode) c.plan = { ...c.plan, mode: 'pct', pct: 6, bollo: 2, rata: null, minRata: null, feeCat: c.plan.feeCat || 'varie' };
     s.funds = (o.funds || d.funds).map(f => ({ balances: [], ...f }));
-    s.bankSeen = o.bankSeen || {}; s.bankRules = o.bankRules || {};
+    s.bankSeen = o.bankSeen || {}; s.bankRules = o.bankRules || {}; s.bankIgnored = o.bankIgnored || {};
+    s.trash = Array.isArray(o.trash) ? o.trash : []; s.journal = Array.isArray(o.journal) ? o.journal : []; s.notDup = o.notDup || {};
     s.incomes = (o.incomes || []).filter(i => i && /^\d{4}-\d{2}-\d{2}$/.test(i.date) && isFinite(i.amount)).map(i => ({ ts: Date.parse(i.date), group: 'Entrate', ...i, amount: Math.round(Number(i.amount) * 100) / 100 }));
     s.recurring = (o.recurring || []).map(r => ({ freq: 'mensile', active: true, ...r }));
     s.generated = o.generated || {};
@@ -454,7 +455,7 @@
   const now = new Date();
   const UI = {
     tab: 'home', y: now.getFullYear(), m: now.getMonth() + 1, day: null, mView: 'cal',
-    year: now.getFullYear(), eY: now.getFullYear(), aView: 'elenco', q: '', fCat: '', fPay: '', fMonth: '',
+    year: now.getFullYear(), eY: now.getFullYear(), aView: 'elenco', fAmt: '', selMode: false, sel: new Set(), listIds: [], q: '', fCat: '', fPay: '', fMonth: '',
     gMode: 'mese', gY: now.getFullYear(), gM: now.getMonth() + 1, gSel: null, notice: null,
   };
   const view = $('#view');
@@ -640,8 +641,11 @@
         <input class="inp full" type="search" id="f-q" placeholder="Cerca descrizione o importo" value="${esc(UI.q)}">
         <select class="inp" id="f-month"><option value="">Tutti i mesi</option>${MESI.map((n, i) => `<option value="${pad(i + 1)}" ${UI.fMonth === pad(i + 1) ? 'selected' : ''}>${n}</option>`).join('')}</select>
         <select class="inp" id="f-cat"><option value="">Tutte le categorie</option>${S.categories.map(c => `<option value="${c.id}" ${UI.fCat === c.id ? 'selected' : ''}>${esc(c.icon + ' ' + c.name)}</option>`).join('')}</select>
-        <select class="inp full" id="f-pay"><option value="">Tutti i pagamenti</option>${pm.map(p => `<option value="${p.id}" ${UI.fPay === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
-      </div><div class="card" style="padding:4px 12px 8px"><div id="anno-list"></div></div>`;
+        <select class="inp" id="f-pay"><option value="">Tutti i pagamenti</option>${pm.map(p => `<option value="${p.id}" ${UI.fPay === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
+        <input class="inp" id="f-amt" inputmode="text" placeholder="Importo: 50, 10-100, >200" value="${esc(UI.fAmt)}">
+      </div>
+      <div class="row between" style="margin:0 4px 8px"><button class="btn sm${UI.selMode ? ' primary' : ''}" data-action="sel-mode">${UI.selMode ? 'Fine selezione' : '☑️ Seleziona più spese'}</button>${UI.q || UI.fMonth || UI.fCat || UI.fPay || UI.fAmt ? '<button class="lnk" data-action="f-clear">Togli i filtri</button>' : ''}</div>
+      <div class="card" style="padding:4px 12px 8px"><div id="anno-list"></div></div>`;
     } else {
       const list = byPrefix(String(y));
       const cats = sheetCats(list);
@@ -693,6 +697,37 @@
       ${!inc.length ? '<div class="tiny muted" style="margin:8px 4px">Nessuna entrata registrata per quest\'anno: aggiungile da Conti → Entrate.</div>' : ''}`;
     return html;
   }
+  // "50" exact, "10-100" range, ">200" or "<20"
+  function amountFilter(txt) {
+    const t = (txt || '').replace(/\s|€/g, ''); if (!t) return null;
+    let m;
+    if ((m = t.match(/^([<>])=?(.+)$/))) { const v = parseAmount(m[2]); if (!isFinite(v)) return null; return m[1] === '>' ? a => a >= v - 0.004 : a => a <= v + 0.004; }
+    if ((m = t.match(/^(.+?)-(.+)$/))) { const a1 = parseAmount(m[1]), a2 = parseAmount(m[2]); if (!isFinite(a1) || !isFinite(a2)) return null; return a => a >= Math.min(a1, a2) - 0.004 && a <= Math.max(a1, a2) + 0.004; }
+    const v = parseAmount(t); if (!isFinite(v)) return null; return a => Math.abs(a - v) < 0.005;
+  }
+  function openBulk(kind) {
+    const sel = S.expenses.filter(e => UI.sel.has(e.id)); if (!sel.length) return;
+    const head = t => `<div class="sheet-h"><h2>${t} · ${sel.length} spese</h2><button class="icon-btn" data-action="close" aria-label="Chiudi">✕</button></div>`;
+    if (kind === 'del') {
+      if (!okClosed(sel.map(e => e.date), `Stai eliminando ${sel.length} spese`) || !confirm(`Eliminare ${sel.length} spese per ${eur(sum(sel))}? Restano nel cestino per 30 giorni.`)) return;
+      const ids = sel.map(e => e.id); trashExpenses(ids); UI.sel.clear(); save(); render();
+      toast(`Eliminate ${ids.length} spese`, 'Annulla', () => undoDelete(ids)); return;
+    }
+    if (kind === 'cat') openSheet(`${head('Cambia categoria')}<div class="chips">${S.categories.filter(c => !c.legacy && c.id !== 'giroconti').map(c => `<button class="chip" data-action="bulk-apply" data-v="cat" data-id="${c.id}">${esc(c.icon)} ${esc(c.name)}</button>`).join('')}</div>`, { kind: 'bulk' });
+    if (kind === 'pay') openSheet(`${head('Cambia pagamento')}<div class="chips">${payMethods().map(p => `<button class="chip" data-action="bulk-apply" data-v="pay" data-id="${p.id}">${p.kind === 'carta' ? '💳' : p.kind === 'contanti' ? '💶' : '🏦'} ${esc(p.name)}</button>`).join('')}</div>`, { kind: 'bulk' });
+    if (kind === 'date') openSheet(`${head('Sposta a un altro giorno')}<label class="fld"><span>Nuova data</span><input class="inp" type="date" id="bulk-date" value="${sel[0].date}"></label>
+      <div class="sheet-actions"><button class="btn primary" data-action="bulk-apply" data-v="date">Sposta</button></div>`, { kind: 'bulk' });
+  }
+  function applyBulk(field, value) {
+    const sel = S.expenses.filter(e => UI.sel.has(e.id)); if (!sel.length) return;
+    if (field === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(value)) { toast('Data non valida'); return; }
+    if (!okClosed([...sel.map(e => e.date), field === 'date' ? value : null], `Stai cambiando ${sel.length} spese`)) return;
+    const before = sel.map(e => ({ e, v: e[field] }));
+    for (const e of sel) e[field] = value;
+    save(); closeSheet(); render();
+    const lbl = field === 'cat' ? `categoria ${catName(value)}` : field === 'pay' ? `pagamento ${payName(value)}` : `data ${fmtDate(value)}`;
+    toast(`${sel.length} spese: ${lbl}`, 'Annulla', () => { for (const b of before) b.e[field] = b.v; save(); render(); });
+  }
   function renderAnnoList() {
     const box = $('#anno-list'); if (!box) return;
     const q = UI.q.trim().toLowerCase();
@@ -701,11 +736,20 @@
     if (UI.fCat) list = list.filter(e => e.cat === UI.fCat);
     if (UI.fPay) list = list.filter(e => e.pay === UI.fPay);
     if (q) list = list.filter(e => (e.desc || '').toLowerCase().includes(q) || num2(e.amount).includes(q) || catName(e.cat).toLowerCase().includes(q));
+    const af = amountFilter(UI.fAmt); if (af) list = list.filter(e => af(e.amount));
     sortExp(list).reverse();
+    UI.listIds = list.map(e => e.id);
+    for (const id of [...UI.sel]) if (!S.expenses.some(e => e.id === id)) UI.sel.delete(id);
     if (!list.length) { box.innerHTML = '<div class="empty">Nessuna spesa trovata</div>'; return; }
     let html = `<div class="row between small" style="padding:10px 2px 2px"><span class="muted">${list.length} spese</span><b class="num">Totale ${eur(sum(list.filter(isSpesa)))}</b></div>`;
+    if (UI.selMode) {
+      const sel = S.expenses.filter(e => UI.sel.has(e.id));
+      html += `<div class="sel-bar"><div class="row between"><b>${sel.length} selezionate${sel.length ? ` · ${eur(sum(sel))}` : ''}</b><span><button class="lnk" data-action="sel-all">Tutte (${list.length})</button><button class="lnk" data-action="sel-none">Nessuna</button></span></div>
+        ${sel.length ? `<div class="sel-actions"><button class="btn sm" data-action="bulk" data-v="cat">Categoria</button><button class="btn sm" data-action="bulk" data-v="pay">Pagamento</button><button class="btn sm" data-action="bulk" data-v="date">Data</button><button class="btn sm danger" data-action="bulk" data-v="del">Elimina</button></div>` : '<div class="tiny muted">Tocca le spese da cambiare insieme.</div>'}</div>`;
+    }
+    const row = e => UI.selMode ? itemHtml(e, true).replace('data-action="edit"', 'data-action="sel-toggle"').replace('<div class="ico"', `<span class="selbox${UI.sel.has(e.id) ? ' on' : ''}" aria-hidden="true">${UI.sel.has(e.id) ? '✓' : ''}</span><div class="ico"`) : itemHtml(e, true);
     let curM = null; let buf = [];
-    const flush = () => { if (!buf.length) return; const mm = +buf[0].date.slice(5, 7); html += `<div class="group-h"><span>${MESI[mm - 1]}</span><span class="num">${eur(sum(buf.filter(isSpesa)))}</span></div><ul class="list">${buf.map(e => itemHtml(e, true)).join('')}</ul>`; buf = []; };
+    const flush = () => { if (!buf.length) return; const mm = +buf[0].date.slice(5, 7); html += `<div class="group-h"><span>${MESI[mm - 1]}</span><span class="num">${eur(sum(buf.filter(isSpesa)))}</span></div><ul class="list">${buf.map(row).join('')}</ul>`; buf = []; };
     for (const e of list) { const mm = e.date.slice(5, 7); if (mm !== curM) { flush(); curM = mm; } buf.push(e); }
     flush();
     box.innerHTML = html;
@@ -1147,22 +1191,25 @@
     const matchedOut = res.matched.filter(x => x.e), matchedIn = res.matched.filter(x => x.i);
     const html = `<div class="sheet-h"><h2>Movimenti ${esc(acc?.name || '')}</h2><button class="icon-btn" data-action="close" aria-label="Chiudi">✕</button></div>
       <div class="small muted">${esc(fileName)} · ${matchedOut.length + matchedIn.length} movimenti già nell'app${res.seen ? ` · ${res.seen} già importati in passato` : ''}</div>
-      ${sec('Uscite da registrare', res.out.length)}${res.out.length ? `<div class="tiny muted">Togli la spunta a quelle da non registrare: non te le riproporrò.</div><ul class="list">${res.out.map(rowOut).join('')}</ul>` : '<div class="empty">Nessuna: le uscite sono tutte nell’app ✓</div>'}
+      ${sec('Uscite da registrare', res.out.length)}${res.out.length ? `<div class="tiny muted">Togli la spunta a quelle da non registrare. Se sbagli, le ritrovi in Impostazioni → Correggere gli errori → Movimenti scartati.</div><ul class="list">${res.out.map(rowOut).join('')}</ul>` : '<div class="empty">Nessuna: le uscite sono tutte nell’app ✓</div>'}
       ${sec('Entrate da registrare', res.inc.length)}${res.inc.length ? `<datalist id="bk-groups">${groups.map(g => `<option value="${esc(g)}">`).join('')}</datalist><ul class="list">${res.inc.map(rowIn).join('')}</ul>` : '<div class="empty">Nessuna</div>'}
       ${res.cards.length ? sec('Addebiti delle carte (non sono spese)', res.cards.length) + `<ul class="list">${res.cards.map(rowCard).join('')}</ul>` : ''}
       ${res.cash.length ? sec('Prelievi in contanti (restano fuori)', res.cash.length) + `<div class="small">${res.cash.map(x => `${fmtDate(x.date)} ${eur(x.abs)}`).join(' · ')}</div>` : ''}
       ${res.storni.length ? sec('Pagamenti stornati (si annullano)', res.storni.length / 2) : ''}
       ${matchedOut.length ? `<details style="margin-top:14px"><summary class="small muted">Già nell'app: ${matchedOut.length} uscite${matchedIn.length ? ` e ${matchedIn.length} entrate` : ''}</summary><ul class="list">${[...matchedOut, ...matchedIn].sort((a, b) => b.m.date.localeCompare(a.m.date)).slice(0, 300).map(x => `<li class="item"><div class="grow"><div class="t">${esc(bankParty(x.m))}</div><div class="s">${fmtDate(x.m.date)} → ${esc(x.e ? (x.e.desc || catName(x.e.cat)) + ' del ' + fmtDate(x.e.date) : x.i.group)}</div></div><div class="a">${eur(Math.abs(x.m.amount))}</div></li>`).join('')}</ul></details>` : ''}
       <div class="sheet-actions"><button class="btn primary" data-action="bk-apply">Registra</button></div>`;
-    openSheet(html, { kind: 'bank', accId, res }, true);
+    openSheet(html, { kind: 'bank', accId, res, fileName }, true);
     sheet.querySelectorAll('.bk-cat').forEach(el => el.addEventListener('change', () => { sheet.querySelector(`.bk-tow[data-i="${el.dataset.i}"]`).style.display = el.value === 'giroconti' ? 'flex' : 'none'; }));
     sheet.querySelectorAll('.bk-tr').forEach(el => el.addEventListener('change', () => { sheet.querySelector(`.bk-fromw[data-i="${el.dataset.i}"]`).style.display = el.checked ? 'flex' : 'none'; }));
   }
   function applyBank() {
-    const { accId, res } = sheetCtx; let nOut = 0, nIn = 0, nCard = 0, nGir = 0; const now = Date.now();
+    const { accId, res, fileName } = sheetCtx; let nOut = 0, nIn = 0, nCard = 0, nGir = 0; const now = Date.now();
+    const nE0 = S.expenses.length, nI0 = (S.incomes || []).length;
+    const jr = { kind: 'banca', label: `${fileName || 'Movimenti'} · ${S.accounts.find(a => a.id === accId)?.name || ''}`, acc: accId, seen: [], bankKeyedExp: [], bankKeyedInc: [], statements: [] };
+    const ignore = (key, party) => { S.bankSeen[key] = 'ignorato'; S.bankIgnored[key] = { acc: accId, party, at: now }; };
     document.querySelectorAll('.bk-out').forEach(cb => {
       const x = res.out[+cb.dataset.i];
-      if (!cb.checked) { S.bankSeen[x.m.key] = 'ignorato'; return; }
+      if (!cb.checked) { ignore(x.m.key, x.party); return; }
       const cat = document.querySelector(`.bk-cat[data-i="${cb.dataset.i}"]`).value; const desc = document.querySelector(`.bk-desc[data-i="${cb.dataset.i}"]`).value.trim();
       const e = { id: uid(), date: x.m.date, amount: x.m.abs, cat, desc, pay: accId, ts: Date.parse(x.m.date + 'T12:00'), bankKey: x.m.key };
       const rule = { cat, desc };
@@ -1171,7 +1218,7 @@
     });
     document.querySelectorAll('.bk-in').forEach(cb => {
       const x = res.inc[+cb.dataset.i];
-      if (!cb.checked) { S.bankSeen[x.m.key] = 'ignorato'; return; }
+      if (!cb.checked) { ignore(x.m.key, x.party); return; }
       const group = document.querySelector(`.bk-group[data-i="${cb.dataset.i}"]`).value.trim() || 'Altre entrate'; const transfer = document.querySelector(`.bk-tr[data-i="${cb.dataset.i}"]`).checked;
       const from = transfer ? document.querySelector(`.bk-from[data-i="${cb.dataset.i}"]`).value : '';
       S.bankRules['in:' + partyKey(x.party)] = { group, transfer, desc: x.sug.desc, ...(transfer ? { from } : {}) }; S.bankSeen[x.m.key] = 'aggiunto';
@@ -1181,16 +1228,26 @@
       S.incomes.push({ id: 'in-' + uid(), group, month: x.sug.month, date: x.m.date, amount: x.m.amount, desc: x.sug.desc, account: accId, transfer, ts: Date.parse(x.m.date + 'T12:00'), bankKey: x.m.key }); nIn++;
     });
     document.querySelectorAll('.bk-card').forEach(cb => {
-      const x = res.cards[+cb.dataset.i]; S.bankSeen[x.key] = cb.checked ? 'carta' : 'ignorato';
-      if (!cb.checked) return;
+      const x = res.cards[+cb.dataset.i];
+      if (!cb.checked) { ignore(x.key, 'Addebito carta'); return; }
+      S.bankSeen[x.key] = 'carta';
       const card = S.cards.find(k => k.id === document.querySelector(`.bk-cardsel[data-i="${cb.dataset.i}"]`).value); if (!card) return;
       const [y, m] = x.date.split('-').map(Number); const ym = ymKey(...addMonth(y, m, -1));
+      jr.statements.push({ card: card.id, ym, before: card.statements[ym] ? { ...card.statements[ym] } : null });
       card.statements[ym] = { ...(card.statements[ym] || {}), real: x.abs }; nCard++;
     });
-    for (const x of res.matched) { S.bankSeen[x.m.key] = 'trovato'; if (x.e) x.e.bankKey = x.m.key; if (x.i) x.i.bankKey = x.m.key; }
+    for (const x of res.matched) {
+      S.bankSeen[x.m.key] = 'trovato';
+      if (x.e && !x.e.bankKey) { x.e.bankKey = x.m.key; jr.bankKeyedExp.push(x.e.id); }
+      if (x.i && !x.i.bankKey) { x.i.bankKey = x.m.key; jr.bankKeyedInc.push(x.i.id); }
+    }
     for (const x of [...res.cash, ...res.storni]) S.bankSeen[x.key] = 'escluso';
+    jr.seen = [...res.out.map(x => x.m.key), ...res.inc.map(x => x.m.key), ...res.cards.map(x => x.key), ...res.matched.map(x => x.m.key), ...res.cash.map(x => x.key), ...res.storni.map(x => x.key)];
+    jr.addedExp = S.expenses.slice(nE0).map(e => e.id); jr.addedInc = (S.incomes || []).slice(nI0).map(i => i.id);
+    jr.counts = { exp: nOut, inc: nIn, gir: nGir, card: nCard };
+    journalAdd(jr);
     save(); closeSheet(); render();
-    toast(`Registrate ${nOut} uscite, ${nIn} entrate${nGir ? ` e ${nGir} giroconti` : ''}${nCard ? `, ${nCard} estratti carta` : ''}`, null, null, 6000);
+    toast(`Registrate ${nOf(nOut, 'uscita', 'uscite')}, ${nOf(nIn, 'entrata', 'entrate')}${nGir ? ` e ${nOf(nGir, 'giroconto', 'giroconti')}` : ''}${nCard ? `, ${nOf(nCard, 'estratto carta', 'estratti carta')}` : ''} · annullabile da Importazioni`, null, null, 6000);
   }
   bankInput.addEventListener('change', async () => {
     const f = bankInput.files[0]; bankInput.value = ''; if (!f) return;
@@ -1304,10 +1361,198 @@
   function deleteExpense(id) {
     const idx = S.expenses.findIndex(x => x.id === id); if (idx < 0) return;
     if (!okClosed([S.expenses[idx].date], 'Stai eliminando una spesa')) return;
-    const [e] = S.expenses.splice(idx, 1); const keys = unlinkGenerated(e.id); save(); closeSheet(); render();
-    toast('Spesa eliminata', 'Annulla', () => { S.expenses.push(e); for (const k of keys) S.generated[k] = e.id; save(); render(); });
+    const [e] = trashExpenses([id]); save(); closeSheet(); render();
+    toast('Spesa eliminata: resta nel cestino per 30 giorni', 'Annulla', () => undoDelete([e.id]));
   }
   function unlinkGenerated(id) { const keys = Object.keys(S.generated).filter(k => S.generated[k] === id); for (const k of keys) delete S.generated[k]; return keys; }
+
+  // ---------- fixing mistakes: trash, import journal, discarded bank lines, duplicates, backups ----------
+  const TRASH_DAYS = 30, JOURNAL_KEEP = 20, UNDO_KEY = KEY + '.undo';
+  const nOf = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const fmtTs = ts => { const d = new Date(ts); return `${fmtDate(ymd(d))} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+  const dayNum = s => Math.round(Date.parse(s + 'T12:00') / 864e5);
+  function toTrash(type, item, keys = []) { S.trash = S.trash || []; S.trash.unshift({ id: uid(), type, item, keys, at: Date.now() }); }
+  function purgeTrash() { const lim = Date.now() - TRASH_DAYS * 864e5; S.trash = (S.trash || []).filter(t => t.at >= lim); }
+  function putBack(t) {
+    if (t.type === 'income') { S.incomes = S.incomes || []; if (!S.incomes.some(x => x.id === t.item.id)) S.incomes.push(t.item); return; }
+    if (!S.expenses.some(x => x.id === t.item.id)) S.expenses.push(t.item);
+    for (const k of t.keys || []) if (!S.generated[k]) S.generated[k] = t.item.id;
+  }
+  function restoreTrash(tid) {
+    const i = (S.trash || []).findIndex(t => t.id === tid); if (i < 0) return false;
+    if (!okClosed([S.trash[i].item.date], 'Stai ripristinando una voce')) return false;
+    const [t] = S.trash.splice(i, 1); putBack(t); return true;
+  }
+  function undoDelete(itemIds) {
+    const set = new Set(itemIds); const back = (S.trash || []).filter(t => set.has(t.item.id));
+    S.trash = S.trash.filter(t => !set.has(t.item.id)); for (const t of back) putBack(t); save(); render();
+  }
+  function trashExpenses(ids) {
+    const set = new Set(ids); const del = S.expenses.filter(e => set.has(e.id));
+    S.expenses = S.expenses.filter(e => !set.has(e.id));
+    for (const e of del) toTrash('expense', e, unlinkGenerated(e.id));
+    return del;
+  }
+  function openTrash() {
+    purgeTrash(); const list = S.trash || [];
+    openSheet(`<div class="sheet-h"><h2>Cestino</h2><button class="icon-btn" data-action="close-sub" aria-label="Indietro">✕</button></div>
+      <div class="small muted" style="margin-bottom:8px">Spese ed entrate eliminate negli ultimi ${TRASH_DAYS} giorni. Dopo spariscono da sole.</div>
+      ${list.length ? `<ul class="list">${list.map(t => { const x = t.item; const inc = t.type === 'income';
+        return `<li class="item"><div class="ico">${inc ? '💶' : esc(catIcon(x.cat))}</div><div class="grow"><div class="t">${esc(inc ? (x.desc || x.group) : (x.desc || catName(x.cat)))}</div>
+          <div class="s">${inc ? 'Entrata' : 'Spesa'} del ${fmtDate(x.date)} · eliminata il ${fmtTs(t.at)}</div></div><div class="a">${inc ? '+' : ''}${eur(x.amount)}</div>
+          <button class="btn sm" style="margin-left:8px" data-action="trash-restore" data-id="${t.id}">Ripristina</button></li>`; }).join('')}</ul>
+        <div class="btn-row" style="margin-top:10px"><button class="btn danger" data-action="trash-empty">Svuota il cestino</button></div>` : '<div class="empty">Il cestino è vuoto</div>'}`, { kind: 'trash' });
+  }
+  // import journal
+  function journalAdd(entry) {
+    S.journal = [{ id: entry.id || uid(), at: Date.now(), ...entry }, ...(S.journal || [])].slice(0, JOURNAL_KEEP);
+  }
+  function journalSummary(j) {
+    const c = j.counts || {}; const parts = [];
+    if (c.exp) parts.push(nOf(c.exp, 'spesa', 'spese')); if (c.inc) parts.push(nOf(c.inc, 'entrata', 'entrate')); if (c.gir) parts.push(nOf(c.gir, 'giroconto', 'giroconti'));
+    if (c.card) parts.push(nOf(c.card, 'estratto carta', 'estratti carta')); if (c.patch) parts.push(nOf(c.patch, 'correzione', 'correzioni')); if (c.del) parts.push(nOf(c.del, 'eliminata', 'eliminate'));
+    return parts.join(', ') || (j.kind === 'replace' || j.kind === 'backup' ? 'tutti i dati sostituiti' : 'nessuna modifica');
+  }
+  function openJournal() {
+    const list = S.journal || []; let snapId = null;
+    try { snapId = JSON.parse(localStorage.getItem(UNDO_KEY) || 'null')?.id || null; } catch (e) { /* no snapshot */ }
+    const can = j => !j.undone && ((j.kind !== 'replace' && j.kind !== 'backup') || (j.canUndo && snapId === j.id));
+    const icon = { banca: '🏦', file: '📄', replace: '♻️', backup: '⏪' };
+    openSheet(`<div class="sheet-h"><h2>Importazioni</h2><button class="icon-btn" data-action="close-sub" aria-label="Indietro">✕</button></div>
+      <div class="small muted" style="margin-bottom:8px">Ogni import dalla banca, file di aggiornamento o ripristino. "Annulla" toglie tutto quello che ha aggiunto e rimette quello che ha cambiato.</div>
+      ${list.length ? `<ul class="list">${list.map(j => `<li class="item${j.undone ? ' dim' : ''}"><div class="ico">${icon[j.kind] || '📄'}</div>
+        <div class="grow"><div class="t">${esc(j.label || 'Import')}</div><div class="s">${fmtTs(j.at)} · ${esc(journalSummary(j))}</div>${j.undone ? `<div class="tiny muted">Annullato il ${fmtTs(j.undone)}</div>` : !can(j) ? '<div class="tiny muted">Non più annullabile: c\'è stato un altro ripristino dopo</div>' : ''}</div>
+        ${can(j) ? `<button class="btn sm" data-action="journal-undo" data-id="${j.id}">Annulla</button>` : ''}</li>`).join('')}</ul>` : '<div class="empty">Nessun import registrato finora</div>'}`, { kind: 'journal' });
+  }
+  function undoImport(jid) {
+    const j = (S.journal || []).find(x => x.id === jid); if (!j || j.undone) return;
+    if (j.kind === 'replace' || j.kind === 'backup') {
+      let snap = null; try { snap = JSON.parse(localStorage.getItem(UNDO_KEY) || 'null'); } catch (e) { /* unreadable */ }
+      if (!snap || snap.id !== j.id) { toast('Non si può più annullare'); return; }
+      if (!confirm(`Tornare ai dati di prima del ${j.kind === 'backup' ? 'ripristino' : 'caricamento'} del ${fmtTs(j.at)}? Le modifiche fatte dopo si perdono.`)) return;
+      S = normalize(snap.data); try { localStorage.removeItem(UNDO_KEY); } catch (e) { /* ignore */ }
+      runRecurring(); save(); closeSheet(); render(); toast('Fatto: dati di prima rimessi'); return;
+    }
+    const nE = (j.addedExp || []).length, nI = (j.addedInc || []).length, nP = (j.patchedExp || []).length + (j.patchedRec || []).length;
+    if (!confirm(`Annullare "${j.label}" del ${fmtTs(j.at)}? Tolgo ${nOf(nE, 'spesa', 'spese')} e ${nOf(nI, 'entrata', 'entrate')} aggiunte (anche se le hai modificate dopo)${nP ? ` e rimetto ${nP} voci com'erano` : ''}${(j.deletedExp || []).length ? `, e ripristino ${(j.deletedExp || []).length} spese eliminate` : ''}.`)) return;
+    const addE = new Set(j.addedExp || []);
+    for (const e of S.expenses) if (addE.has(e.id)) unlinkGenerated(e.id);
+    S.expenses = S.expenses.filter(e => !addE.has(e.id));
+    const addI = new Set(j.addedInc || []); S.incomes = (S.incomes || []).filter(i => !addI.has(i.id));
+    for (const p of j.patchedExp || []) { const i = S.expenses.findIndex(x => x.id === p.id); if (i >= 0) S.expenses[i] = p.before; }
+    for (const p of j.patchedRec || []) { const i = S.recurring.findIndex(x => x.id === p.id); if (i >= 0) S.recurring[i] = p.before; }
+    for (const e of j.deletedExp || []) if (!S.expenses.some(x => x.id === e.id)) S.expenses.push(e);
+    for (const [key, ids] of Object.entries(j.addedOther || {})) {
+      const set = new Set(ids);
+      const used = id => S.expenses.some(e => e.cat === id || e.pay === id || e.to === id) || (S.incomes || []).some(i => i.account === id);
+      S[key] = S[key].filter(x => !set.has(x.id) || (key !== 'recurring' && key !== 'funds' && used(x.id)));
+    }
+    for (const [k, prev] of Object.entries(j.generatedSet || {})) { if (prev === null) delete S.generated[k]; else S.generated[k] = prev; }
+    for (const k of j.seen || []) { delete S.bankSeen[k]; delete S.bankIgnored[k]; }
+    for (const id of j.bankKeyedExp || []) { const e = S.expenses.find(x => x.id === id); if (e) delete e.bankKey; }
+    for (const id of j.bankKeyedInc || []) { const i = (S.incomes || []).find(x => x.id === id); if (i) delete i.bankKey; }
+    for (const st of j.statements || []) { const c = S.cards.find(x => x.id === st.card); if (!c) continue; if (st.before) c.statements[st.ym] = st.before; else delete c.statements[st.ym]; }
+    j.undone = Date.now(); save(); render(); openJournal(); toast(`Import annullato: tolte ${nOf(nE, 'spesa', 'spese')} e ${nOf(nI, 'entrata', 'entrate')}`);
+  }
+  // whole-state replacement (backup file or automatic backup) that can be undone
+  function replaceState(o, entry) {
+    const id = uid(); let canUndo = !!S.expenses.length;
+    if (canUndo) try { localStorage.setItem(UNDO_KEY, JSON.stringify({ id, data: S })); } catch (e) { canUndo = false; }
+    S = normalize(o); purgeTrash();
+    journalAdd({ id, ...entry, canUndo, counts: { exp: S.expenses.length, inc: (S.incomes || []).length } });
+    runRecurring(); closeYears(); save(); closeSheet(); render();
+    toast(`${entry.kind === 'backup' ? 'Backup rimesso' : 'Dati caricati'}: ${S.expenses.length} spese${canUndo ? ' · puoi annullare da Impostazioni → Importazioni' : ''}`, null, null, 7000);
+  }
+  // bank lines you unchecked: they never come back by themselves
+  function ignoredList() {
+    return Object.entries(S.bankSeen).filter(([, v]) => v === 'ignorato').map(([key, v]) => {
+      const [date, amount, op] = key.replace(/#\d+$/, '').split('|'); const d = S.bankIgnored[key] || {};
+      return { key, date, amount: Number(amount), text: d.party || op || '', acc: d.acc, at: d.at };
+    }).sort((a, b) => b.date.localeCompare(a.date));
+  }
+  function openIgnored() {
+    const list = ignoredList();
+    openSheet(`<div class="sheet-h"><h2>Movimenti della banca scartati</h2><button class="icon-btn" data-action="close-sub" aria-label="Indietro">✕</button></div>
+      <div class="small muted" style="margin-bottom:8px">Sono quelli a cui hai tolto la spunta durante l'import. Se ne ripristini uno, te lo ripropongo la prossima volta che importi il file della banca.</div>
+      ${list.length ? `<ul class="list">${list.map(x => `<li class="item"><div class="grow"><div class="t">${esc(x.text)}</div><div class="s">${fmtDate(x.date)}${x.acc ? ' · ' + esc(S.accounts.find(a => a.id === x.acc)?.name || '') : ''}</div></div>
+        <div class="a ${x.amount > 0 ? 'delta-down' : ''}">${x.amount > 0 ? '+' : ''}${eur(Math.abs(x.amount))}</div><button class="btn sm" style="margin-left:8px" data-action="ign-restore" data-key="${esc(x.key)}">Ripristina</button></li>`).join('')}</ul>` : '<div class="empty">Nessun movimento scartato</div>'}`, { kind: 'ignored' });
+  }
+  // possible duplicates: same amount, close dates and a reason to think it's the same payment
+  function findDups() {
+    const nd = S.notDup || {}; const out = [];
+    const realTs = e => e.ts && (e.ts - Date.parse(e.date)) % 60000 !== 0;
+    const by = new Map();
+    for (const e of S.expenses) { if (e.cat === 'giroconti' || e.planFor) continue; const k = Math.round(e.amount * 100); if (!by.has(k)) by.set(k, []); by.get(k).push(e); }
+    for (const arr of by.values()) {
+      if (arr.length < 2) continue;
+      arr.sort((a, b) => a.date.localeCompare(b.date));
+      for (let i = 0; i < arr.length; i++) for (let j = i + 1; j < arr.length; j++) {
+        const a = arr[i], b = arr[j]; const dd = dayNum(b.date) - dayNum(a.date); if (dd > 3) break;
+        const pk = [a.id, b.id].sort().join('|'); if (nd[pk]) continue;
+        const sameDesc = !!a.desc && a.desc.trim().toLowerCase() === (b.desc || '').trim().toLowerCase();
+        const bank = !!a.bankKey !== !!b.bankKey;
+        const auto = !!(a.rec && !a.manual) !== !!(b.rec && !b.manual) && (sameDesc || a.cat === b.cat);
+        const tap = dd === 0 && sameDesc && realTs(a) && realTs(b) && Math.abs(a.ts - b.ts) < 15 * 60000 && !a.bankKey && !b.bankKey;
+        if ((bank && a.amount >= 1) || auto || tap) out.push({ a, b, pk, why: tap ? 'inserita due volte di seguito' : bank ? 'una arriva dalla banca, l\'altra a mano' : 'una era automatica, l\'altra a mano' });
+      }
+    }
+    return out.sort((x, y) => y.b.date.localeCompare(x.b.date));
+  }
+  function openDups() {
+    const list = findDups().slice(0, 60);
+    const side = (e, pk, other) => `<div class="dup-side"><div class="t">${esc(e.desc || catName(e.cat))}</div><div class="s">${fmtDate(e.date)} · ${esc(catName(e.cat))} · ${esc(payName(e.pay))}${e.bankKey ? ' · 🏦 banca' : ''}${e.rec && !e.manual ? ' · auto' : ''}</div>
+      <div class="row between" style="margin-top:4px"><b class="num">${eur(e.amount)}</b><button class="btn sm danger" data-action="dup-del" data-id="${e.id}" data-other="${other.id}">Elimina</button></div></div>`;
+    openSheet(`<div class="sheet-h"><h2>Possibili doppioni</h2><button class="icon-btn" data-action="close-sub" aria-label="Indietro">✕</button></div>
+      <div class="small muted" style="margin-bottom:8px">Spese con lo stesso importo e date vicine. Elimina quella in più (finisce nel cestino) oppure tocca "Non sono doppioni" e non te la ripropongo.</div>
+      ${list.length ? list.map(x => `<div class="card dup"><div class="tiny muted" style="margin-bottom:6px">${esc(x.why)}</div><div class="dup-row">${side(x.a, x.pk, x.b)}${side(x.b, x.pk, x.a)}</div>
+        <div class="btn-row" style="margin-top:6px"><button class="btn sm" data-action="dup-ok" data-key="${x.pk}">Non sono doppioni</button></div></div>`).join('') : '<div class="empty">Nessun doppione trovato ✓</div>'}`, { kind: 'dups' });
+  }
+  async function openBackups() {
+    if (!NATIVE || !Fs) { toast('Disponibile solo nell\'app sul telefono'); return; }
+    let files = [];
+    try {
+      const r = await Fs.Filesystem.readdir({ path: AUTO_DIR, directory: Fs.Directory.Documents });
+      files = (r.files || []).map(f => typeof f === 'string' ? { name: f } : f).filter(f => /^SpeseSmart-backup-\d{4}-\d{2}-\d{2}\.json$/.test(f.name)).sort((a, b) => b.name.localeCompare(a.name));
+    } catch (e) { toast('Non riesco a leggere la cartella Documents/SpeseSmart'); return; }
+    openSheet(`<div class="sheet-h"><h2>Ripristina un backup</h2><button class="icon-btn" data-action="close-sub" aria-label="Indietro">✕</button></div>
+      <div class="small muted" style="margin-bottom:8px">Le copie che l'app salva ogni giorno in Documents/SpeseSmart (le ultime ${AUTO_KEEP}). Il ripristino sostituisce tutti i dati con quelli del giorno scelto, e si può annullare da Importazioni.</div>
+      ${files.length ? `<ul class="list">${files.map(f => { const d = f.name.slice(18, 28); const mt = Number(f.mtime) || 0;
+        return `<li class="item"><div class="ico">⏪</div><div class="grow"><div class="t">${fmtDay(d)}</div><div class="s">${mt ? `ultima copia alle ${pad(new Date(mt).getHours())}:${pad(new Date(mt).getMinutes())}` : esc(f.name)}</div></div>
+          <button class="btn sm" data-action="bkp-restore" data-name="${esc(f.name)}">Ripristina</button></li>`; }).join('')}</ul>` : '<div class="empty">Nessun backup trovato</div>'}`, { kind: 'backups' });
+  }
+  async function restoreBackup(name) {
+    let o;
+    try { const r = await Fs.Filesystem.readFile({ path: `${AUTO_DIR}/${name}`, directory: Fs.Directory.Documents, encoding: Fs.Encoding.UTF8 }); o = JSON.parse(r.data); if (!o || !Array.isArray(o.expenses)) throw new Error(); }
+    catch (e) { toast('Questo backup non si riesce a leggere'); return; }
+    const d = name.slice(18, 28);
+    if (!confirm(`Rimettere i dati del backup del ${fmtDate(d)}? Contiene ${o.expenses.length} spese, oggi ne hai ${S.expenses.length}. Tutto il resto torna com'era quel giorno; potrai annullare da Importazioni.`)) return;
+    replaceState(o, { kind: 'backup', label: `Backup del ${fmtDate(d)}` });
+  }
+  // balance check: what the app expected against what the bank says
+  function openQuadratura(accId, prev, est, v, d, ts) {
+    const acc = S.accounts.find(a => a.id === accId); const diff = round2(v - est);
+    const afterBal = e => (e.rec && !e.manual ? e.date > prev.date : (e.ts || 0) > prev.ts) && (e.ts || 0) < ts;
+    const outs = sortExp(S.expenses.filter(e => e.pay === accId && afterBal(e))).reverse();
+    const ins = sortExp(S.expenses.filter(e => e.to === accId && e.pay !== accId && afterBal(e))).reverse();
+    const incs = (S.incomes || []).filter(i => i.account === accId && (i.ts || 0) > prev.ts && (i.ts || 0) < ts).sort((a, b) => b.date.localeCompare(a.date));
+    const debits = [];
+    for (const card of S.cards.filter(c => c.account === accId)) for (let k = -3; k <= 0; k++) {
+      const t = todayStr(); const ym = ymKey(...addMonth(+t.slice(0, 4), +t.slice(5, 7), k)); const dd = debitDate(card, ym);
+      const amt = round2(statementAmount(card, ym) + planDue(card, ym)); if (amt > 0 && dd > prev.date && dd <= d) debits.push({ card, ym, dd, amt });
+    }
+    const moves = [...outs.map(e => itemHtml(e, true)), ...ins.map(e => itemHtml(e, true)),
+      ...incs.map(i => `<li class="item" data-action="inc-edit" data-id="${i.id}"><div class="ico">💶</div><div class="grow"><div class="t">${esc(i.desc || i.group)}</div><div class="s">${fmtDate(i.date)} · entrata</div></div><div class="a delta-down">+${eur(i.amount)}</div></li>`),
+      ...debits.map(x => `<li class="item"><div class="ico">${cardIcon(x.card, 24)}</div><div class="grow"><div class="t">Addebito ${esc(x.card.name)}</div><div class="s">${fmtDate(x.dd)} · spese di ${MESI[+x.ym.slice(5) - 1].toLowerCase()}</div></div><div class="a">${eur(x.amt)}</div></li>`)];
+    openSheet(`<div class="sheet-h"><h2>Quadratura ${esc(acc.name)}</h2><button class="icon-btn" data-action="close" aria-label="Chiudi">✕</button></div>
+      <div class="acc-lines"><div><span>Saldo che hai scritto</span><b class="num">${eur(v)}</b></div><div><span>Stima dell'app</span><b class="num">${eur(est)}</b></div>
+        <div style="border-top:1px solid var(--line);margin-top:4px;padding-top:6px"><b>Differenza</b><b class="num ${diff < 0 ? 'neg' : 'delta-down'}">${diff > 0 ? '+' : ''}${eur(diff)}</b></div></div>
+      <div class="small" style="margin:8px 0">${diff < 0 ? `Sul conto ci sono ${eur(-diff)} in meno di quanto pensava l'app. Di solito sono prelievi spesi in contanti o spese non registrate.` : `Sul conto ci sono ${eur(diff)} in più di quanto pensava l'app. Forse un'entrata non registrata o una spesa contata due volte.`}</div>
+      <div class="sec-t">Movimenti contati dal saldo del ${fmtDate(prev.date)} · ${moves.length}</div>
+      ${moves.length ? `<ul class="list">${moves.join('')}</ul>` : '<div class="empty">Nessuno</div>'}
+      <div class="tiny muted" style="margin-top:6px">Tocca un movimento per correggerlo. Il saldo nuovo resta quello che hai scritto.</div>
+      ${diff < 0 ? `<label class="fld" style="margin-top:10px"><span>Registra la differenza come spesa in contanti, nella categoria</span><select class="inp" id="q-cat">${S.categories.filter(c => !c.legacy && !c.notExpense).map(c => `<option value="${c.id}" ${c.id === 'varie' ? 'selected' : ''}>${esc(c.icon + ' ' + c.name)}</option>`).join('')}</select></label>` : ''}
+      <div class="sheet-actions"><button class="btn" data-action="close">Va bene così</button><button class="btn primary" data-action="q-save" data-id="${accId}" data-diff="${diff}" data-date="${d}" data-ts="${ts}">${diff < 0 ? 'Registra la spesa' : 'Registra l\'entrata'}</button></div>`, { kind: 'quadratura' });
+  }
 
   // ---------- reminders: record, skip, card instalments ----------
   function skipDue(key, label) {
@@ -1425,6 +1670,13 @@
         <div class="small muted">Il 1° gennaio l'anno prima si chiude da solo: ${archEnabled() ? 'l\'app salva l\'Excel e l\'archivio nella cartella <b>Documents/SpeseSmart/Archivio</b> e li aggiorna se correggi qualcosa. ' : ''}I dati restano consultabili nell'app e le modifiche chiedono conferma. Per ripristinare un anno: Importa → il file SpeseSmart-archivio dell'anno (aggiunge solo le voci che mancano).</div>
         <ul class="set-list">${Object.entries(S.settings.closedYears).sort((a, b) => b[0].localeCompare(a[0])).map(([y, st]) => `<li><span>🔒</span><span class="grow">${y}<div class="tiny muted">chiuso il ${fmtDate(ymd(new Date(st.at)))}${st.err ? ` · <span class="neg">archivio non salvato: ${esc(st.err)}</span>` : st.savedAt ? ` · archivio aggiornato il ${fmtDate(ymd(new Date(st.savedAt)))}` : archEnabled() ? ' · archivio in preparazione' : ''}</div></span><button class="btn" data-action="excel-y" data-id="${y}">Excel</button></li>`).join('')}</ul>
         ${archEnabled() ? '<div class="btn-row"><button class="btn" data-action="arch-now">Salva di nuovo l\'archivio</button></div>' : ''}</div>` : ''}
+      <div class="card"><h2>Correggere gli errori</h2><ul class="set-list">
+        <li data-action="trash-open"><span>🗑️</span><span class="grow">Cestino<div class="tiny muted">${(S.trash || []).length ? `${(S.trash || []).length} voci eliminate negli ultimi 30 giorni` : 'vuoto'}</div></span><span class="chev">›</span></li>
+        <li data-action="journal-open"><span>📥</span><span class="grow">Importazioni<div class="tiny muted">annulla un import della banca, un file o un ripristino</div></span><span class="chev">›</span></li>
+        <li data-action="ign-open"><span>🏦</span><span class="grow">Movimenti della banca scartati<div class="tiny muted">${ignoredList().length} scartati durante gli import</div></span><span class="chev">›</span></li>
+        <li data-action="dups-open"><span>👯</span><span class="grow">Possibili doppioni<div class="tiny muted">${(() => { const n = findDups().length; return n ? `${n} da controllare` : 'nessuno ✓'; })()}</div></span><span class="chev">›</span></li>
+        ${NATIVE ? '<li data-action="backups-open"><span>⏪</span><span class="grow">Ripristina un backup automatico<div class="tiny muted">torna ai dati di uno degli ultimi 30 giorni</div></span><span class="chev">›</span></li>' : ''}
+        </ul><div class="tiny muted" style="margin-top:6px">Per cercare e correggere più spese insieme: Anno → Elenco → Seleziona. Quando aggiorni il saldo di un conto, l'app ti mostra la differenza con la sua stima.</div></div>
       <div class="card"><h2>Dati e backup</h2>
         <div class="small muted">${S.expenses.length} spese salvate su questo telefono · memoria persistente: ${persisted}${S.settings.lastBackup ? ` · ultimo backup ${fmtDate(ymd(new Date(S.settings.lastBackup)))}` : ''}</div>
         <div class="btn-row"><button class="btn primary" data-action="backup">Backup (.json)</button><button class="btn" data-action="import">Importa</button></div>
@@ -1709,6 +1961,7 @@
     let o;
     try { o = JSON.parse(await f.text()); if (!o || !Array.isArray(o.expenses)) throw new Error(); }
     catch (e) { toast('File non valido: serve un backup o il file dei dati iniziali di SpeseSmart'); return; }
+    Object.defineProperty(o, '__file', { value: f.name, enumerable: false });
     if (o.kind === 'aggiornamento') { if (confirm(o.description || 'Applicare l\'aggiornamento ai dati?')) doImport(o, 'merge'); return; }
     if (!S.expenses.length) { doImport(o, 'replace'); return; }
     openSheet(`<div class="sheet-h"><h2>Importa dati</h2><button class="icon-btn" data-action="close" aria-label="Chiudi">✕</button></div>
@@ -1717,27 +1970,30 @@
       <div class="sheet-actions"><button class="btn danger" data-action="imp-replace">Sostituisci</button><button class="btn primary" data-action="imp-merge">Unisci</button></div>`, { kind: 'import', data: o });
   });
   function doImport(o, mode) {
-    if (mode === 'replace') { S = normalize(o); }
-    else {
-      const n = normalize(o);
-      const ids = new Set(S.expenses.map(e => e.id)); let k = 0, kIn = 0;
-      for (const e of n.expenses) if (!ids.has(e.id)) { S.expenses.push(e); k++; }
-      // only lists the file really contains (normalize fills the others with defaults)
-      for (const key of ['categories', 'accounts', 'cards', 'recurring', 'funds', 'incomes']) {
-        if (!Array.isArray(o[key])) continue;
-        const have = new Set(S[key].map(x => x.id));
-        for (const x of n[key]) if (!have.has(x.id)) { S[key].push(x); if (key === 'incomes') kIn++; }
+    if (mode === 'replace') { replaceState(o, { kind: 'replace', label: o.__file || 'File di backup' }); return; }
+    const n = normalize(o);
+    const jr = { kind: 'file', label: o.__file || 'File di aggiornamento', addedExp: [], addedInc: [], addedOther: {}, patchedExp: [], patchedRec: [], deletedExp: [], generatedSet: {} };
+    const ids = new Set(S.expenses.map(e => e.id)); let k = 0, kIn = 0;
+    for (const e of n.expenses) if (!ids.has(e.id)) { S.expenses.push(e); jr.addedExp.push(e.id); k++; }
+    // only lists the file really contains (normalize fills the others with defaults)
+    for (const key of ['categories', 'accounts', 'cards', 'recurring', 'funds', 'incomes']) {
+      if (!Array.isArray(o[key])) continue;
+      const have = new Set(S[key].map(x => x.id));
+      for (const x of n[key]) if (!have.has(x.id)) {
+        S[key].push(x);
+        if (key === 'incomes') { kIn++; jr.addedInc.push(x.id); } else (jr.addedOther[key] = jr.addedOther[key] || []).push(x.id);
       }
-      Object.assign(S.generated, o.generated || {});
-      // corrections shipped with an update file
-      const pt = o.patch || {}; let changed = 0, removed = 0;
-      for (const [id, v] of Object.entries(pt.recurring || {})) { const r = S.recurring.find(x => x.id === id); if (r) { Object.assign(r, v); changed++; } }
-      for (const [id, v] of Object.entries(pt.expenses || {})) { const e = S.expenses.find(x => x.id === id); if (e) { Object.assign(e, v); changed++; } }
-      if (Array.isArray(pt.deleteExpenses)) { const del = new Set(pt.deleteExpenses); const before = S.expenses.length; S.expenses = S.expenses.filter(e => !del.has(e.id)); removed = before - S.expenses.length; }
-      toast(`Aggiunte ${k} spese${kIn ? ` e ${kIn} entrate` : ''}${changed ? `, ${changed} correzioni` : ''}${removed ? `, ${removed} eliminate` : ''}`, null, null, 7000);
     }
+    for (const [key, v] of Object.entries(o.generated || {})) { if (S.generated[key] !== v) { jr.generatedSet[key] = S.generated[key] ?? null; S.generated[key] = v; } }
+    // corrections shipped with an update file
+    const pt = o.patch || {}; let changed = 0, removed = 0;
+    for (const [id, v] of Object.entries(pt.recurring || {})) { const r = S.recurring.find(x => x.id === id); if (r) { jr.patchedRec.push({ id, before: JSON.parse(JSON.stringify(r)) }); Object.assign(r, v); changed++; } }
+    for (const [id, v] of Object.entries(pt.expenses || {})) { const e = S.expenses.find(x => x.id === id); if (e) { if (!jr.addedExp.includes(id)) jr.patchedExp.push({ id, before: { ...e } }); Object.assign(e, v); changed++; } }
+    if (Array.isArray(pt.deleteExpenses)) { const del = new Set(pt.deleteExpenses); jr.deletedExp = S.expenses.filter(e => del.has(e.id)); S.expenses = S.expenses.filter(e => !del.has(e.id)); removed = jr.deletedExp.length; }
+    jr.counts = { exp: k, inc: kIn, patch: changed, del: removed };
+    journalAdd(jr);
+    toast(`Aggiunte ${nOf(k, 'spesa', 'spese')}${kIn ? ` e ${nOf(kIn, 'entrata', 'entrate')}` : ''}${changed ? `, ${nOf(changed, 'correzione', 'correzioni')}` : ''}${removed ? `, ${nOf(removed, 'eliminata', 'eliminate')}` : ''} · annullabile da Importazioni`, null, null, 7000);
     runRecurring(); closeYears(); save(); closeSheet(); render();
-    if (mode === 'replace') toast(`Importate ${S.expenses.length} spese`);
   }
 
   // ---------- toast ----------
@@ -1777,10 +2033,37 @@
       case 'plan-fix': openPlanFix(id); break;
       case 'pf-save': savePlanFix(); break;
       case 'auto-review': openAutoReview(); break;
+      case 'trash-open': openTrash(); break;
+      case 'trash-restore': if (restoreTrash(id)) { save(); render(); openTrash(); toast('Ripristinata'); } break;
+      case 'trash-empty': if (confirm('Svuotare il cestino? Le voci spariscono per sempre.')) { S.trash = []; save(); openTrash(); } break;
+      case 'journal-open': openJournal(); break;
+      case 'journal-undo': undoImport(id); break;
+      case 'ign-open': openIgnored(); break;
+      case 'ign-restore': { const k = el.dataset.key; delete S.bankSeen[k]; delete S.bankIgnored[k]; save(); openIgnored(); toast('Te lo ripropongo al prossimo import del file della banca'); break; }
+      case 'dups-open': openDups(); break;
+      case 'sel-mode': UI.selMode = !UI.selMode; UI.sel.clear(); render(); break;
+      case 'sel-toggle': if (UI.sel.has(id)) UI.sel.delete(id); else UI.sel.add(id); { const y = window.scrollY; renderAnnoList(); window.scrollTo(0, y); } break;
+      case 'sel-all': for (const x of UI.listIds) UI.sel.add(x); renderAnnoList(); break;
+      case 'sel-none': UI.sel.clear(); renderAnnoList(); break;
+      case 'bulk': openBulk(el.dataset.v); break;
+      case 'bulk-apply': applyBulk(el.dataset.v, el.dataset.v === 'date' ? $('#bulk-date').value : id); break;
+      case 'f-clear': Object.assign(UI, { q: '', fMonth: '', fCat: '', fPay: '', fAmt: '' }); render(); break;
+      case 'dup-del': {
+        const e = S.expenses.find(x => x.id === id), other = S.expenses.find(x => x.id === el.dataset.other); if (!e) break;
+        if (!okClosed([e.date], 'Stai eliminando una spesa')) break;
+        // the one you keep inherits the bank link, so the bank line is not proposed again
+        let moved = false; if (other && e.bankKey && !other.bankKey) { other.bankKey = e.bankKey; moved = true; }
+        trashExpenses([id]); save(); render(); openDups();
+        toast('Eliminata: resta nel cestino per 30 giorni', 'Annulla', () => { if (moved) delete other.bankKey; undoDelete([id]); openDups(); });
+        break;
+      }
+      case 'dup-ok': S.notDup[el.dataset.key] = true; save(); openDups(); break;
+      case 'backups-open': openBackups(); break;
+      case 'bkp-restore': restoreBackup(el.dataset.name); break;
       case 'auto-del': {
         const idx = S.expenses.findIndex(x => x.id === id); if (idx < 0) break;
         if (!okClosed([S.expenses[idx].date], 'Stai eliminando una spesa')) break;
-        const [e] = S.expenses.splice(idx, 1); unlinkGenerated(e.id); save(); render(); openAutoReview(); toast(`Eliminata: ${e.desc || catName(e.cat)} ${eur(e.amount)}`);
+        const [e] = trashExpenses([id]); save(); render(); openAutoReview(); toast(`Eliminata: ${e.desc || catName(e.cat)} ${eur(e.amount)}`, 'Annulla', () => { undoDelete([e.id]); openAutoReview(); });
         break;
       }
       case 'auto-done': S.settings.autoReviewDone = true; save(); closeSheet(); render(); break;
@@ -1851,7 +2134,7 @@
         if (id) Object.assign(S.incomes.find(x => x.id === id), vals); else S.incomes.push({ id: 'in-' + uid(), ts: Date.now(), ...vals });
         save(); closeSheet(); render(); toast('Entrata salvata'); break;
       }
-      case 'inc-del': if (closedYear((S.incomes.find(x => x.id === id)?.date || '').slice(0, 4)) ? okClosed([S.incomes.find(x => x.id === id).date], 'Stai eliminando un\'entrata') : confirm('Eliminare questa entrata?')) { S.incomes = S.incomes.filter(x => x.id !== id); save(); closeSheet(); render(); } break;
+      case 'inc-del': if (closedYear((S.incomes.find(x => x.id === id)?.date || '').slice(0, 4)) ? okClosed([S.incomes.find(x => x.id === id).date], 'Stai eliminando un\'entrata') : confirm('Eliminare questa entrata? Resta nel cestino per 30 giorni.')) { const it = S.incomes.find(x => x.id === id); S.incomes = S.incomes.filter(x => x.id !== id); if (it) toTrash('income', it); save(); closeSheet(); render(); toast('Entrata eliminata', 'Annulla', () => undoDelete([id])); } break;
       case 'fund-edit': editFund(id); break;
       case 'bal-del': {
         const list = el.dataset.list || 'accounts';
@@ -1871,7 +2154,21 @@
         const list = el.dataset.list || 'accounts';
         const acc = S[list].find(x => x.id === id);
         const ts = d === todayStr() ? Date.now() : Date.parse(d + 'T23:59:59');
-        acc.balances.push({ date: d, amount: v, ts }); save(); closeSheet(); render(); toast('Saldo aggiornato'); break;
+        const prev = list === 'accounts' ? lastBalance(acc) : null; const est = prev && d === todayStr() ? accountCalc(acc).stimato : null;
+        acc.balances.push({ date: d, amount: v, ts }); save(); closeSheet(); render();
+        if (est !== null && Math.abs(v - est) >= 0.01) openQuadratura(acc.id, prev, est, v, d, ts); else toast(est !== null ? 'Saldo aggiornato: torna con la stima dell\'app ✓' : 'Saldo aggiornato');
+        break;
+      }
+      case 'q-save': {
+        const diff = Number(el.dataset.diff), d = el.dataset.date, ts = Number(el.dataset.ts) - 1; const acc = S.accounts.find(a => a.id === id);
+        if (diff < 0) {
+          const e = { id: uid(), date: d, amount: round2(-diff), cat: $('#q-cat')?.value || 'varie', desc: `Spese non registrate (quadratura ${acc.name})`, pay: 'contanti', ts };
+          S.expenses.push(e); save(); closeSheet(); render(); toast(`Registrata spesa di ${eur(e.amount)} in contanti`, 'Annulla', () => { S.expenses = S.expenses.filter(x => x.id !== e.id); save(); render(); });
+        } else {
+          const i = { id: 'in-' + uid(), group: 'Altre entrate', date: d, amount: round2(diff), desc: `Differenza saldo ${acc.name}`, account: acc.id, ts };
+          S.incomes = S.incomes || []; S.incomes.push(i); save(); closeSheet(); render(); toast(`Registrata entrata di ${eur(i.amount)}`, 'Annulla', () => { S.incomes = S.incomes.filter(x => x.id !== i.id); save(); render(); });
+        }
+        break;
       }
       case 'card-detail': cardDetail(id); break;
       case 'card-opening': cardOpening(id); break;
@@ -1918,6 +2215,7 @@
   document.addEventListener('input', ev => {
     const id = ev.target.id;
     if (id === 'f-q') { UI.q = ev.target.value; renderAnnoList(); }
+    if (id === 'f-amt') { UI.fAmt = ev.target.value; renderAnnoList(); }
   });
   document.addEventListener('change', ev => {
     const id = ev.target.id;
@@ -1933,7 +2231,7 @@
 
   // ---------- start ----------
   load();
-  closeYears();
+  purgeTrash(); closeYears();
   if (autoEnabled() && (!S.settings.autoBackupAt || ymd(new Date(S.settings.autoBackupAt)) !== todayStr())) scheduleAutoBackup(1500);
   if (NATIVE && AppP) AppP.addListener('pause', () => { if (autoTimer) { clearTimeout(autoTimer); autoBackup(); } });
   const added = runRecurring();
