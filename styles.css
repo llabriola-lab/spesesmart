@@ -343,3 +343,9 @@ label.fld > span { display: block; font-size: 13px; color: var(--text-2); margin
 .switcher.mini { margin: 0; gap: 6px; }
 .switcher.mini .lbl { font-size: 14px; min-width: 40px; text-align: center; }
 .switcher.mini button { width: 32px; height: 32px; font-size: 17px; border-radius: 10px; }
+.item.due { align-items: flex-start; }
+.item.due .ico { margin-top: 2px; }
+.due-r { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.due-b { display: flex; gap: 6px; align-items: center; }
+.lnk { background: none; border: 0; color: var(--text-2); font-size: 13px; font-weight: 600; padding: 6px 6px; }
+.btn.sm { padding: 6px 12px; font-size: 13px; min-height: 0; }
