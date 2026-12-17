@@ -419,6 +419,29 @@
     return r;
   }
 
+  // ---------- suggestions under a text field (Android's own drop-down is transparent and unreadable) ----------
+  const acBox = (inputHtml, wrapStyle = '') => `<div class="ac-wrap" style="${wrapStyle}">${inputHtml}<div class="ac-list" hidden></div></div>`;
+  function attachSuggest(input, source, onPick, onFocusAll = false) {
+    const box = input?.parentElement?.querySelector('.ac-list'); if (!box) return;
+    let items = [];
+    const show = all => {
+      const q = all ? '' : input.value.trim().toLowerCase();
+      items = (q || all ? source(q) : []).slice(0, 7);
+      if (!items.length || (!all && items.length === 1 && items[0].value.toLowerCase() === q)) { box.hidden = true; return; }
+      box.innerHTML = items.map((x, i) => `<button type="button" data-ac="${i}">${x.icon ? `<span class="ac-i">${esc(x.icon)}</span>` : ''}<span class="ac-t">${esc(x.value)}</span>${x.sub ? `<span class="ac-sub">${esc(x.sub)}</span>` : ''}</button>`).join('');
+      box.hidden = false;
+    };
+    input.addEventListener('input', () => show(false));
+    input.addEventListener('focus', () => show(onFocusAll));
+    input.addEventListener('blur', () => setTimeout(() => { box.hidden = true; }, 180));
+    box.addEventListener('pointerdown', ev => ev.preventDefault());
+    box.addEventListener('click', ev => {
+      const b = ev.target.closest('[data-ac]'); if (!b) return;
+      ev.stopPropagation(); const x = items[+b.dataset.ac]; input.value = x.value; box.hidden = true; onPick?.(x);
+    });
+  }
+  const textSource = list => q => { const a = list.filter(v => v.toLowerCase().startsWith(q)), b = list.filter(v => !v.toLowerCase().startsWith(q) && v.toLowerCase().includes(q)); return [...a, ...b].map(v => ({ value: v })); };
+
   // ---------- descriptions & shortcuts ----------
   function descIndex() {
     const m = new Map();
@@ -1015,14 +1038,14 @@
     const groups = [...new Set((S.incomes || []).map(x => x.group))];
     openSheet(`<div class="sheet-h"><h2>${id ? 'Entrata' : 'Nuova entrata'}</h2><button class="icon-btn" data-action="close" aria-label="Chiudi">✕</button></div>
       <input class="amount-inp" id="i-amount" inputmode="decimal" placeholder="0,00 €" value="${i.amount !== '' ? num2(Number(i.amount)) : ''}" aria-label="Importo">
-      <label class="fld"><span>Sezione (es. Stipendi Nues, Transazione Firecom)</span><input class="inp" id="i-group" list="inc-groups" value="${esc(i.group)}"></label>
-      <datalist id="inc-groups">${groups.map(g => `<option value="${esc(g)}">`).join('')}</datalist>
+      <div class="fld"><span>Sezione (es. Stipendi Nues, Transazione Firecom)</span>${acBox(`<input class="inp" id="i-group" autocomplete="off" value="${esc(i.group)}">`)}</div>
       <label class="fld"><span>Mese di riferimento (per gli stipendi, altrimenti vuoto)</span><input class="inp" id="i-month" type="month" value="${i.month || ''}"></label>
       <label class="fld"><span>Descrizione o nota</span><input class="inp" id="i-desc" value="${esc(i.desc || '')}"></label>
       <label class="fld"><span>Data di accredito</span><input class="inp" type="date" id="i-date" value="${i.date}"></label>
       <label class="check"><input type="checkbox" id="i-tr" ${i.transfer ? 'checked' : ''}> È un giroconto da un altro mio conto (non è un'entrata)</label>
       <label class="fld"><span>Accreditato su</span><select class="inp" id="i-acc">${S.accounts.map(a => `<option value="${a.id}" ${i.account === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
       <div class="sheet-actions">${id ? '<button class="btn danger" data-action="inc-del" data-id="' + id + '">Elimina</button>' : ''}<button class="btn primary" data-action="inc-save" data-id="${id || ''}">Salva</button></div>`, { kind: 'income' });
+    attachSuggest($('#i-group'), textSource(groups), null, true);
   }
 
 
@@ -1179,7 +1202,7 @@
     const groups = [...new Set([...(S.incomes || []).map(i => i.group), ...res.inc.map(x => x.sug.group)])];
     const rowIn = (x, i) => `<li class="item" style="flex-wrap:wrap"><input type="checkbox" class="bk-in" data-i="${i}" checked style="width:20px;height:20px">
       <div class="grow"><div class="t">${esc(x.party)}</div><div class="s">${fmtDate(x.m.date)}${x.sug.month ? ' · ' + MESI[+x.sug.month.slice(5) - 1] + ' ' + x.sug.month.slice(0, 4) : ''}</div></div><div class="a delta-down">+${eur(x.m.amount)}</div>
-      <div style="flex-basis:100%;display:flex;gap:6px;margin-top:6px;align-items:center"><input class="inp bk-group" data-i="${i}" list="bk-groups" value="${esc(x.sug.group)}" style="min-height:38px;padding:6px">
+      <div style="flex-basis:100%;display:flex;gap:6px;margin-top:6px;align-items:center">${acBox(`<input class="inp bk-group" data-i="${i}" autocomplete="off" value="${esc(x.sug.group)}" style="min-height:38px;padding:6px">`, 'flex:1;min-width:0')}
       <label class="check" style="padding:0;white-space:nowrap"><input type="checkbox" class="bk-tr" data-i="${i}" ${x.sug.transfer ? 'checked' : ''}> giroconto</label></div>
       <div class="bk-fromw" data-i="${i}" style="flex-basis:100%;display:${x.sug.transfer ? 'flex' : 'none'};gap:6px;margin-top:6px;align-items:center"><span class="small muted" style="white-space:nowrap">🔁 dal conto</span><select class="inp bk-from" data-i="${i}" style="min-height:38px;padding:6px">${accOpts(x.sug.from)}</select></div></li>`;
     // two card debits in the same month: the earlier goes to the card with the earlier debit day
@@ -1192,7 +1215,7 @@
     const html = `<div class="sheet-h"><h2>Movimenti ${esc(acc?.name || '')}</h2><button class="icon-btn" data-action="close" aria-label="Chiudi">✕</button></div>
       <div class="small muted">${esc(fileName)} · ${matchedOut.length + matchedIn.length} movimenti già nell'app${res.seen ? ` · ${res.seen} già importati in passato` : ''}</div>
       ${sec('Uscite da registrare', res.out.length)}${res.out.length ? `<div class="tiny muted">Togli la spunta a quelle da non registrare. Se sbagli, le ritrovi in Impostazioni → Correggere gli errori → Movimenti scartati.</div><ul class="list">${res.out.map(rowOut).join('')}</ul>` : '<div class="empty">Nessuna: le uscite sono tutte nell’app ✓</div>'}
-      ${sec('Entrate da registrare', res.inc.length)}${res.inc.length ? `<datalist id="bk-groups">${groups.map(g => `<option value="${esc(g)}">`).join('')}</datalist><ul class="list">${res.inc.map(rowIn).join('')}</ul>` : '<div class="empty">Nessuna</div>'}
+      ${sec('Entrate da registrare', res.inc.length)}${res.inc.length ? `<ul class="list">${res.inc.map(rowIn).join('')}</ul>` : '<div class="empty">Nessuna</div>'}
       ${res.cards.length ? sec('Addebiti delle carte (non sono spese)', res.cards.length) + `<ul class="list">${res.cards.map(rowCard).join('')}</ul>` : ''}
       ${res.cash.length ? sec('Prelievi in contanti (restano fuori)', res.cash.length) + `<div class="small">${res.cash.map(x => `${fmtDate(x.date)} ${eur(x.abs)}`).join(' · ')}</div>` : ''}
       ${res.storni.length ? sec('Pagamenti stornati (si annullano)', res.storni.length / 2) : ''}
@@ -1200,6 +1223,7 @@
       <div class="sheet-actions"><button class="btn primary" data-action="bk-apply">Registra</button></div>`;
     openSheet(html, { kind: 'bank', accId, res, fileName }, true);
     sheet.querySelectorAll('.bk-cat').forEach(el => el.addEventListener('change', () => { sheet.querySelector(`.bk-tow[data-i="${el.dataset.i}"]`).style.display = el.value === 'giroconti' ? 'flex' : 'none'; }));
+    sheet.querySelectorAll('.bk-group').forEach(el => attachSuggest(el, textSource(groups), null, true));
     sheet.querySelectorAll('.bk-tr').forEach(el => el.addEventListener('change', () => { sheet.querySelector(`.bk-fromw[data-i="${el.dataset.i}"]`).style.display = el.checked ? 'flex' : 'none'; }));
   }
   function applyBank() {
@@ -1305,8 +1329,7 @@
         <div class="tiny muted">Non è una spesa né un'entrata: i soldi escono dal primo conto ed entrano nel secondo, e i saldi stimati di tutti e due si aggiornano.</div>
       </div>
       <div id="e-blk-spesa" ${giro ? 'hidden' : ''}>
-      <label class="fld"><span>Descrizione</span><input class="inp" id="e-desc" list="desc-list" autocomplete="off" placeholder="Es. Bar, Spesa Conad, Benzina" value="${esc(d.desc)}"></label>
-      <datalist id="desc-list">${descs.slice(0, 200).map(x => `<option value="${esc(x.desc)}">`).join('')}</datalist>
+      <div class="fld"><span>Descrizione</span>${acBox(`<input class="inp" id="e-desc" autocomplete="off" autocapitalize="sentences" placeholder="Es. Bar, Spesa Conad, Benzina" value="${esc(d.desc)}">`)}</div>
       ${isNew ? `<div class="suggest">${descs.filter(x => x.cat && !catOf(x.cat)?.legacy).slice(0, 10).map(x => `<button class="chip" data-action="e-sugg" data-desc="${esc(x.desc)}">${esc(catIcon(x.cat))} ${esc(x.desc)}</button>`).join('')}</div>` : ''}
       <div class="sec-t">Categoria</div>
       <div class="chips" id="e-cats">${cats.map(c => `<button class="chip ${d.cat === c.id ? 'on' : ''}" data-action="e-cat" data-id="${c.id}">${esc(c.icon)} ${esc(c.name)}</button>`).join('')}</div>
@@ -1319,6 +1342,10 @@
     openSheet(html, { kind: 'editor', draft: d, isNew, di, mode: giro ? 'giro' : 'spesa', title, catTouched: !!d.cat && d.cat !== 'giroconti', payTouched: !!preset.pay, recId: preset.recId, recKey: preset.recKey });
     if (isNew) setTimeout(() => $('#e-amount')?.focus(), 60);
     $('#e-desc').addEventListener('change', ev => applyDesc(ev.target.value));
+    attachSuggest($('#e-desc'), q => {
+      const a = descs.filter(x => x.desc.toLowerCase().startsWith(q)), b = descs.filter(x => !x.desc.toLowerCase().startsWith(q) && x.desc.toLowerCase().includes(q));
+      return [...a, ...b].map(x => ({ value: x.desc, icon: x.cat ? catIcon(x.cat) : '', sub: x.cat ? catName(x.cat) : '' }));
+    }, x => applyDesc(x.value));
   }
   function applyDesc(v) {
     const ctx = sheetCtx; if (!ctx || ctx.kind !== 'editor') return;

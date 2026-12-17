@@ -229,8 +229,8 @@ input.inp, select.inp, textarea.inp {
   padding: 10px 12px; min-height: 44px;
 }
 input.inp:focus, select.inp:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
-label.fld { display: block; margin-bottom: 12px; }
-label.fld > span { display: block; font-size: 13px; color: var(--text-2); margin-bottom: 4px; font-weight: 600; }
+.fld { display: block; margin-bottom: 12px; }
+.fld > span { display: block; font-size: 13px; color: var(--text-2); margin-bottom: 4px; font-weight: 600; }
 .check { display: flex; align-items: center; gap: 10px; padding: 8px 0; }
 .check input { width: 20px; height: 20px; accent-color: var(--accent); }
 
@@ -359,3 +359,12 @@ label.fld > span { display: block; font-size: 13px; color: var(--text-2); margin
 .dup-side .s { font-size: 12px; color: var(--text-2); }
 .btn.sm.danger { color: var(--danger); }
 .item.dim { opacity: .55; }
+.ac-wrap { position: relative; }
+.ac-list { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 40; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 28px rgba(0,0,0,.22); max-height: 300px; overflow-y: auto; }
+.ac-list[hidden] { display: none !important; }
+.ac-list button { display: flex; width: 100%; align-items: center; gap: 10px; padding: 12px 14px; background: var(--surface); border: 0; border-bottom: 1px solid var(--line); text-align: left; font: inherit; font-size: 15px; color: var(--text); }
+.ac-list button:last-child { border-bottom: 0; }
+.ac-list button:active { background: var(--surface-2); }
+.ac-list .ac-i { flex: none; width: 22px; text-align: center; }
+.ac-list .ac-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ac-list .ac-sub { flex: none; color: var(--text-2); font-size: 12px; white-space: nowrap; }
