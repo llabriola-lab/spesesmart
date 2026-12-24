@@ -71,6 +71,8 @@
     for (const c of s.cards) if (c.plan && !c.plan.mode) c.plan = { ...c.plan, mode: 'pct', pct: 6, bollo: 2, rata: null, minRata: null, feeCat: c.plan.feeCat || 'varie' };
     s.funds = (o.funds || d.funds).map(f => ({ balances: [], ...f }));
     s.bankSeen = o.bankSeen || {}; s.bankRules = o.bankRules || {}; s.bankIgnored = o.bankIgnored || {};
+    if (!s.settings.cassaAdded && s.expenses.length && !s.accounts.some(a => a.kind === 'cassa')) { s.accounts.push({ id: 'cassa', name: 'Contanti a casa', kind: 'cassa', balances: [{ date: todayStr(), amount: 0, ts: 1 }] }); }
+    if (s.accounts.some(a => a.kind === 'cassa')) s.settings.cassaAdded = true;
     s.trash = Array.isArray(o.trash) ? o.trash : []; s.journal = Array.isArray(o.journal) ? o.journal : []; s.notDup = o.notDup || {};
     s.incomes = (o.incomes || []).filter(i => i && /^\d{4}-\d{2}-\d{2}$/.test(i.date) && isFinite(i.amount)).map(i => ({ ts: Date.parse(i.date), group: 'Entrate', ...i, amount: Math.round(Number(i.amount) * 100) / 100 }));
     s.recurring = (o.recurring || []).map(r => ({ freq: 'mensile', active: true, ...r }));
@@ -244,12 +246,15 @@
 
   function payMethods() {
     return [
-      ...S.accounts.map(a => ({ id: a.id, name: a.name, kind: 'conto' })),
+      ...S.accounts.map(a => ({ id: a.id, name: a.name, kind: a.kind === 'cassa' ? 'cassa' : 'conto' })),
       ...S.cards.map(c => ({ id: c.id, name: c.name, kind: 'carta' })),
       { id: 'contanti', name: 'Contanti', kind: 'contanti' },
     ];
   }
   const payName = id => payMethods().find(p => p.id === id)?.name || '';
+  const payIcon = p => p.kind === 'carta' ? '💳' : p.kind === 'contanti' ? '💶' : p.kind === 'cassa' ? '💰' : '🏦';
+  const accIcon = a => a.kind === 'cassa' ? '💰' : '🏦';
+  const isCassa = id => S.accounts.some(a => a.id === id && a.kind === 'cassa');
   // destination of a transfer: one of the accounts, or an account not in the app
   const giroTo = e => (e.to && S.accounts.find(a => a.id === e.to)?.name) || 'altro conto';
   const internalGiro = e => !!e.to && S.accounts.some(a => a.id === e.to) && S.accounts.some(a => a.id === e.pay);
@@ -737,7 +742,7 @@
       toast(`Eliminate ${ids.length} spese`, 'Annulla', () => undoDelete(ids)); return;
     }
     if (kind === 'cat') openSheet(`${head('Cambia categoria')}<div class="chips">${S.categories.filter(c => !c.legacy && c.id !== 'giroconti').map(c => `<button class="chip" data-action="bulk-apply" data-v="cat" data-id="${c.id}">${esc(c.icon)} ${esc(c.name)}</button>`).join('')}</div>`, { kind: 'bulk' });
-    if (kind === 'pay') openSheet(`${head('Cambia pagamento')}<div class="chips">${payMethods().map(p => `<button class="chip" data-action="bulk-apply" data-v="pay" data-id="${p.id}">${p.kind === 'carta' ? '💳' : p.kind === 'contanti' ? '💶' : '🏦'} ${esc(p.name)}</button>`).join('')}</div>`, { kind: 'bulk' });
+    if (kind === 'pay') openSheet(`${head('Cambia pagamento')}<div class="chips">${payMethods().map(p => `<button class="chip" data-action="bulk-apply" data-v="pay" data-id="${p.id}">${payIcon(p)} ${esc(p.name)}</button>`).join('')}</div>`, { kind: 'bulk' });
     if (kind === 'date') openSheet(`${head('Sposta a un altro giorno')}<label class="fld"><span>Nuova data</span><input class="inp" type="date" id="bulk-date" value="${sel[0].date}"></label>
       <div class="sheet-actions"><button class="btn primary" data-action="bulk-apply" data-v="date">Sposta</button></div>`, { kind: 'bulk' });
   }
@@ -942,27 +947,30 @@
       <div style="border-top:1px solid var(--line);margin-top:4px;padding-top:6px"><b>Liquidità netta (senza fondi)</b><b class="num ${liq < 0 ? 'neg' : ''}">${eur(liq)}</b></div></div>
       ${withBal.length < incl.length ? '<div class="tiny muted" style="margin-top:6px">Inserisci il saldo di tutti i conti per un totale completo.</div>' : ''}
       ${calcs.length > incl.length ? `<div class="tiny muted" style="margin-top:4px">Esclusi dal totale: ${calcs.filter(x => x.a.excluded).map(x => esc(x.a.name)).join(', ')}</div>` : ''}</div>
-      <h2 style="font-size:15px;margin:16px 4px 8px">Conti correnti</h2>`;
+      <h2 style="font-size:15px;margin:16px 4px 8px">Conti e contanti</h2>`;
     for (const { a, c } of calcs) {
+      const cash = a.kind === 'cassa';
+      const btns = cash ? `<div class="btn-row"><button class="btn" data-action="giro-new" data-id="${a.id}">💰 Metti da parte</button><button class="btn" data-action="giro-out" data-id="${a.id}">Prendi</button></div>`
+        : `<div class="btn-row"><button class="btn" data-action="giro-new" data-id="${a.id}">🔁 Giroconto</button><button class="btn" data-action="bank-import" data-id="${a.id}">Importa movimenti banca</button></div>`;
       if (!c.last) {
-        html += `<div class="card"><div class="acc"><div><b>${esc(a.name)}</b><div class="small muted">Nessun saldo inserito</div></div><button class="btn primary" data-action="balance" data-id="${a.id}">Inserisci saldo</button></div>
-          <div class="btn-row"><button class="btn" data-action="bank-import" data-id="${a.id}">Importa movimenti banca</button></div></div>`;
+        html += `<div class="card"><div class="acc"><div><b>${accIcon(a)} ${esc(a.name)}</b><div class="small muted">${cash ? 'Conta quanto hai messo da parte e scrivilo qui' : 'Nessun saldo inserito'}</div></div><button class="btn primary" data-action="balance" data-id="${a.id}">${cash ? 'Inserisci' : 'Inserisci saldo'}</button></div>
+          ${btns}</div>`;
         continue;
       }
-      html += `<div class="card${a.excluded ? ' dim' : ''}"><div class="acc"><div><b>${esc(a.name)}</b>${a.excluded ? ' <span class="badge">fuori dal totale</span>' : ''}<div class="small muted">Saldo stimato oggi</div><div class="big ${c.stimato < 0 ? 'neg' : ''}">${eur(c.stimato)}</div></div>
-        <button class="btn" data-action="balance" data-id="${a.id}">Aggiorna</button></div>
+      html += `<div class="card${a.excluded ? ' dim' : ''}"><div class="acc"><div><b>${accIcon(a)} ${esc(a.name)}</b>${a.excluded ? ' <span class="badge">fuori dal totale</span>' : ''}<div class="small muted">${cash ? 'Contanti stimati oggi' : 'Saldo stimato oggi'}</div><div class="big ${c.stimato < 0 ? 'neg' : ''}">${eur(c.stimato)}</div></div>
+        <button class="btn" data-action="balance" data-id="${a.id}">${cash ? 'Conta' : 'Aggiorna'}</button></div>
         <div class="acc-lines">
-          <div><span>Saldo inserito il ${fmtDate(c.last.date)}</span><span class="num">${eur(c.last.amount)}</span></div>
-          ${c.after ? `<div><span>Spese pagate col conto dopo</span><span class="num neg">−${eur(c.after)}</span></div>` : ''}
+          <div><span>${cash ? 'Contati il' : 'Saldo inserito il'} ${fmtDate(c.last.date)}</span><span class="num">${eur(c.last.amount)}</span></div>
+          ${c.after ? `<div><span>${cash ? 'Spese pagate con questi contanti dopo' : 'Spese pagate col conto dopo'}</span><span class="num neg">−${eur(c.after)}</span></div>` : ''}
           ${c.inAfter ? `<div><span>Entrate arrivate dopo</span><span class="num delta-down">+${eur(c.inAfter)}</span></div>` : ''}
-          ${c.girIn ? `<div><span>🔁 Giroconti arrivati dopo</span><span class="num delta-down">+${eur(c.girIn)}</span></div>` : ''}
-          ${c.girOut ? `<div><span>🔁 Giroconti mandati dopo</span><span class="num neg">−${eur(c.girOut)}</span></div>` : ''}
+          ${c.girIn ? `<div><span>${cash ? '💰 Messi da parte dopo' : '🔁 Giroconti arrivati dopo'}</span><span class="num delta-down">+${eur(c.girIn)}</span></div>` : ''}
+          ${c.girOut ? `<div><span>${cash ? '💶 Presi dopo' : '🔁 Giroconti mandati dopo'}</span><span class="num neg">−${eur(c.girOut)}</span></div>` : ''}
           ${c.debitsPast ? `<div><span>Addebiti carte già passati</span><span class="num neg">−${eur(c.debitsPast)}</span></div>` : ''}
           ${c.pendingCards.map(x => `<div><span>${esc(x.card)} il ${fmtDate(x.date)}</span><span class="num neg">−${eur(x.amount)}</span></div>`).join('')}
           ${c.pendingRec.map(x => `<div><span>${esc(x.desc)} ${x.byEnd ? 'entro il' : x.late ? 'da registrare, prevista il' : 'il'} ${fmtDate(x.date)}</span><span class="num neg">−${eur(Number(x.amount))}</span></div>`).join('')}
           <div style="border-top:1px solid var(--line);margin-top:4px;padding-top:6px"><b>Previsto a fine mese</b><b class="num ${c.fineMese < 0 ? 'neg' : ''}">${eur(c.fineMese)}</b></div>
         </div>
-        <div class="btn-row"><button class="btn" data-action="giro-new" data-id="${a.id}">🔁 Giroconto</button><button class="btn" data-action="bank-import" data-id="${a.id}">Importa movimenti banca</button></div></div>`;
+        ${btns}</div>`;
     }
     if (S.funds.length) {
       html += `<h2 style="font-size:15px;margin:16px 4px 8px">Fondi pensione</h2>`;
@@ -1191,6 +1199,7 @@
     return before[0] || S.cards.slice().sort((a, b) => dd(a) - dd(b))[0];
   }
   function openBankReview(accId, res, fileName) {
+    const cassaAcc = S.accounts.find(a => a.kind === 'cassa' && a.id !== accId);
     const acc = S.accounts.find(a => a.id === accId);
     const accOpts = sel => S.accounts.filter(a => a.id !== accId).map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('') + `<option value="" ${!sel ? 'selected' : ''}>un conto non nell'app</option>`;
     const catOpts = sel => S.categories.filter(c => !c.legacy).map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.icon + ' ' + c.name)}</option>`).join('');
@@ -1217,7 +1226,9 @@
       ${sec('Uscite da registrare', res.out.length)}${res.out.length ? `<div class="tiny muted">Togli la spunta a quelle da non registrare. Se sbagli, le ritrovi in Impostazioni → Correggere gli errori → Movimenti scartati.</div><ul class="list">${res.out.map(rowOut).join('')}</ul>` : '<div class="empty">Nessuna: le uscite sono tutte nell’app ✓</div>'}
       ${sec('Entrate da registrare', res.inc.length)}${res.inc.length ? `<ul class="list">${res.inc.map(rowIn).join('')}</ul>` : '<div class="empty">Nessuna</div>'}
       ${res.cards.length ? sec('Addebiti delle carte (non sono spese)', res.cards.length) + `<ul class="list">${res.cards.map(rowCard).join('')}</ul>` : ''}
-      ${res.cash.length ? sec('Prelievi in contanti (restano fuori)', res.cash.length) + `<div class="small">${res.cash.map(x => `${fmtDate(x.date)} ${eur(x.abs)}`).join(' · ')}</div>` : ''}
+      ${res.cash.length ? (cassaAcc ? sec('Prelievi in contanti', res.cash.length) + `<div class="tiny muted">Non sono spese. Spunta quelli che hai messo da parte in ${esc(cassaAcc.name)}: diventano un giroconto verso il gruzzolo.</div>
+        <ul class="list">${res.cash.map((x, i) => `<li class="item"><label class="check" style="padding:0;flex:1"><input type="checkbox" class="bk-cash" data-i="${i}"> ${fmtDate(x.date)} · messo da parte</label><div class="a">${eur(x.abs)}</div></li>`).join('')}</ul>`
+        : sec('Prelievi in contanti (restano fuori)', res.cash.length) + `<div class="small">${res.cash.map(x => `${fmtDate(x.date)} ${eur(x.abs)}`).join(' · ')}</div>`) : ''}
       ${res.storni.length ? sec('Pagamenti stornati (si annullano)', res.storni.length / 2) : ''}
       ${matchedOut.length ? `<details style="margin-top:14px"><summary class="small muted">Già nell'app: ${matchedOut.length} uscite${matchedIn.length ? ` e ${matchedIn.length} entrate` : ''}</summary><ul class="list">${[...matchedOut, ...matchedIn].sort((a, b) => b.m.date.localeCompare(a.m.date)).slice(0, 300).map(x => `<li class="item"><div class="grow"><div class="t">${esc(bankParty(x.m))}</div><div class="s">${fmtDate(x.m.date)} → ${esc(x.e ? (x.e.desc || catName(x.e.cat)) + ' del ' + fmtDate(x.e.date) : x.i.group)}</div></div><div class="a">${eur(Math.abs(x.m.amount))}</div></li>`).join('')}</ul></details>` : ''}
       <div class="sheet-actions"><button class="btn primary" data-action="bk-apply">Registra</button></div>`;
@@ -1265,6 +1276,11 @@
       if (x.e && !x.e.bankKey) { x.e.bankKey = x.m.key; jr.bankKeyedExp.push(x.e.id); }
       if (x.i && !x.i.bankKey) { x.i.bankKey = x.m.key; jr.bankKeyedInc.push(x.i.id); }
     }
+    const cassa = S.accounts.find(a => a.kind === 'cassa' && a.id !== accId);
+    document.querySelectorAll('.bk-cash:checked').forEach(cb => {
+      const x = res.cash[+cb.dataset.i]; if (!cassa || !x) return;
+      S.expenses.push({ id: uid(), date: x.date, amount: x.abs, cat: 'giroconti', desc: 'Prelievo messo da parte', pay: accId, to: cassa.id, ts: Date.parse(x.date + 'T12:00'), bankKey: x.key }); nGir++;
+    });
     for (const x of [...res.cash, ...res.storni]) S.bankSeen[x.key] = 'escluso';
     jr.seen = [...res.out.map(x => x.m.key), ...res.inc.map(x => x.m.key), ...res.cards.map(x => x.key), ...res.matched.map(x => x.m.key), ...res.cash.map(x => x.key), ...res.storni.map(x => x.key)];
     jr.addedExp = S.expenses.slice(nE0).map(e => e.id); jr.addedInc = (S.incomes || []).slice(nI0).map(i => i.id);
@@ -1322,10 +1338,10 @@
       <input class="amount-inp" id="e-amount" inputmode="decimal" autocomplete="off" placeholder="0,00 €" value="${d.amount !== '' ? num2(d.amount) : ''}" aria-label="Importo">
       <div id="e-blk-giro" ${giro ? '' : 'hidden'}>
         <div class="sec-t">Dal conto</div>
-        <div class="chips" id="e-from">${accs.map(a => `<button class="chip ${d.from === a.id ? 'on' : ''}" data-action="e-from" data-id="${a.id}">🏦 ${esc(a.name)}</button>`).join('')}</div>
+        <div class="chips" id="e-from">${accs.map(a => `<button class="chip ${d.from === a.id ? 'on' : ''}" data-action="e-from" data-id="${a.id}">${accIcon(a)} ${esc(a.name)}</button>`).join('')}</div>
         <div class="sec-t">Al conto</div>
-        <div class="chips" id="e-to">${accs.map(a => `<button class="chip ${d.to === a.id ? 'on' : ''}" data-action="e-to" data-id="${a.id}">🏦 ${esc(a.name)}</button>`).join('')}<button class="chip ${d.to === '' ? 'on' : ''}" data-action="e-to" data-id="">Un conto non nell'app</button></div>
-        <label class="fld" style="margin-top:12px"><span>Nota (facoltativa)</span><input class="inp" id="e-gdesc" autocomplete="off" placeholder="Giroconto" value="${giro ? esc(d.desc === 'Giroconto' ? '' : d.desc) : ''}"></label>
+        <div class="chips" id="e-to">${accs.map(a => `<button class="chip ${d.to === a.id ? 'on' : ''}" data-action="e-to" data-id="${a.id}">${accIcon(a)} ${esc(a.name)}</button>`).join('')}<button class="chip ${d.to === '' ? 'on' : ''}" data-action="e-to" data-id="">${accs.some(a => a.id === d.from && a.kind === 'cassa') ? '💶 In tasca / altro' : 'Un conto non nell\'app'}</button></div>
+        <label class="fld" style="margin-top:12px"><span>Nota (facoltativa)</span><input class="inp" id="e-gdesc" autocomplete="off" placeholder="Giroconto" value="${giro ? esc(d.desc === 'Giroconto' ? '' : d.desc || '') : ''}"></label>
         <div class="tiny muted">Non è una spesa né un'entrata: i soldi escono dal primo conto ed entrano nel secondo, e i saldi stimati di tutti e due si aggiornano.</div>
       </div>
       <div id="e-blk-spesa" ${giro ? 'hidden' : ''}>
@@ -1334,7 +1350,7 @@
       <div class="sec-t">Categoria</div>
       <div class="chips" id="e-cats">${cats.map(c => `<button class="chip ${d.cat === c.id ? 'on' : ''}" data-action="e-cat" data-id="${c.id}">${esc(c.icon)} ${esc(c.name)}</button>`).join('')}</div>
       <div class="sec-t">Pagato con</div>
-      <div class="chips" id="e-pays">${pm.map(p => `<button class="chip ${d.pay === p.id ? 'on' : ''}" data-action="e-pay" data-id="${p.id}">${p.kind === 'carta' ? '💳' : p.kind === 'contanti' ? '💶' : '🏦'} ${esc(p.name)}</button>`).join('')}</div>
+      <div class="chips" id="e-pays">${pm.map(p => `<button class="chip ${d.pay === p.id ? 'on' : ''}" data-action="e-pay" data-id="${p.id}">${payIcon(p)} ${esc(p.name)}</button>`).join('')}</div>
       </div>
       <label class="fld" style="margin-top:14px"><span>Data</span><input class="inp" type="date" id="e-date" value="${d.date}"></label>
       ${d.rec && String(d.rec).startsWith('plan:') ? '<div class="small muted">Rata della rateizzazione: se cambi l\'importo, il residuo si ricalcola.</div>' : d.rec && !d.manual ? '<div class="small muted">Inserita in automatico dalla versione precedente: correggila o eliminala se non è giusta.</div>' : ''}
@@ -1573,7 +1589,8 @@
     openSheet(`<div class="sheet-h"><h2>Quadratura ${esc(acc.name)}</h2><button class="icon-btn" data-action="close" aria-label="Chiudi">✕</button></div>
       <div class="acc-lines"><div><span>Saldo che hai scritto</span><b class="num">${eur(v)}</b></div><div><span>Stima dell'app</span><b class="num">${eur(est)}</b></div>
         <div style="border-top:1px solid var(--line);margin-top:4px;padding-top:6px"><b>Differenza</b><b class="num ${diff < 0 ? 'neg' : 'delta-down'}">${diff > 0 ? '+' : ''}${eur(diff)}</b></div></div>
-      <div class="small" style="margin:8px 0">${diff < 0 ? `Sul conto ci sono ${eur(-diff)} in meno di quanto pensava l'app. Di solito sono prelievi spesi in contanti o spese non registrate.` : `Sul conto ci sono ${eur(diff)} in più di quanto pensava l'app. Forse un'entrata non registrata o una spesa contata due volte.`}</div>
+      <div class="small" style="margin:8px 0">${acc.kind === 'cassa' ? (diff < 0 ? `Nel gruzzolo ci sono ${eur(-diff)} in meno di quanto pensava l'app: forse contanti presi e spesi senza registrarli.` : `Nel gruzzolo ci sono ${eur(diff)} in più di quanto pensava l'app: forse contanti messi da parte senza registrarli.`)
+        : diff < 0 ? `Sul conto ci sono ${eur(-diff)} in meno di quanto pensava l'app. Di solito sono prelievi spesi in contanti o spese non registrate.` : `Sul conto ci sono ${eur(diff)} in più di quanto pensava l'app. Forse un'entrata non registrata o una spesa contata due volte.`}</div>
       <div class="sec-t">Movimenti contati dal saldo del ${fmtDate(prev.date)} · ${moves.length}</div>
       ${moves.length ? `<ul class="list">${moves.join('')}</ul>` : '<div class="empty">Nessuno</div>'}
       <div class="tiny muted" style="margin-top:6px">Tocca un movimento per correggerlo. Il saldo nuovo resta quello che hai scritto.</div>
@@ -1745,12 +1762,14 @@
     const a = id ? S.accounts.find(x => x.id === id) : { name: '' };
     const inUse = id && (S.cards.some(c => c.account === id) || S.expenses.some(e => e.pay === id));
     formSheet(id ? 'Conto' : 'Nuovo conto', `<label class="fld"><span>Nome del conto</span><input class="inp" id="a-name" value="${esc(a.name)}"></label>
+      <label class="fld"><span>Tipo</span><select class="inp" id="a-kind"><option value="">🏦 Conto in banca</option><option value="cassa" ${a.kind === 'cassa' ? 'selected' : ''}>💰 Contanti (gruzzolo a casa)</option></select></label>
       <label class="check"><input type="checkbox" id="a-incl" ${a.excluded ? '' : 'checked'}> Conta nella liquidità netta</label>
       ${id && inUse ? '<div class="small muted">Il conto è usato da spese o carte, quindi non si può eliminare. Puoi escluderlo dal totale.</div>' : ''}`,
       () => {
         const n = $('#a-name').value.trim(); if (!n) { toast('Scrivi un nome'); return false; }
         const excluded = !$('#a-incl').checked;
-        if (id) Object.assign(a, { name: n, excluded }); else S.accounts.push({ id: 'a-' + uid(), name: n, balances: [], excluded });
+        const kind = $('#a-kind').value || undefined;
+        if (id) Object.assign(a, { name: n, excluded, kind }); else S.accounts.push({ id: 'a-' + uid(), name: n, balances: [], excluded, kind });
         return true;
       },
       id && !inUse ? () => { S.accounts = S.accounts.filter(x => x.id !== id); return true; } : null);
@@ -2117,7 +2136,12 @@
         break;
       }
       case 'e-to': sheetCtx.draft.to = id; setChip('e-to', id); break;
-      case 'giro-new': openEditor(null, { mode: 'giro', pay: id }); break;
+      case 'giro-new': {
+        if (isCassa(id)) { const bank = S.accounts.find(a => a.kind !== 'cassa'); openEditor(null, { mode: 'giro', pay: bank?.id, to: id, desc: 'Messi da parte' }); }
+        else openEditor(null, { mode: 'giro', pay: id });
+        break;
+      }
+      case 'giro-out': openEditor(null, { mode: 'giro', pay: id, to: '', desc: 'Presi dal gruzzolo' }); break;
       case 'e-save': saveEditor(); break;
       case 'e-del': deleteExpense(sheetCtx.draft.id); break;
       case 'm-prev': [UI.y, UI.m] = addMonth(UI.y, UI.m, -1); UI.day = null; render(); break;
